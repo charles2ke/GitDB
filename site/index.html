@@ -116,7 +116,7 @@
       </section>
     </main>
 
-    <script src="demo/server.js"></script>
+    <script src="demo/server.js" defer></script>
     <script>
       const $ = (selector) => document.querySelector(selector);
 
@@ -415,6 +415,19 @@
         $("#query").collection.focus();
       }
 
+      /**
+       * Settles once demo/server.js has run or failed to load. The script is deferred
+       * so that the sign-in form gets its handlers before anything is downloaded:
+       * submitted natively, the form would put the token in the URL.
+       */
+      const demoLoaded = new Promise((resolve) => {
+        if (document.readyState === "loading") {
+          document.addEventListener("DOMContentLoaded", resolve, { once: true });
+        } else {
+          resolve();
+        }
+      });
+
       /** Open the sample repository on the demo server: no repository or token needed. */
       async function startDemo() {
         const form = $("#login");
@@ -422,6 +435,7 @@
         busy(form, true, label, $("#try-demo"));
         say($("#login-status"), "Starting the demo...", false);
         try {
+          await demoLoaded;
           if (!window.GitDbDemo) throw new Error("The demo server could not be loaded.");
           session = { ...(await GitDbDemo.open()), token: "", demo: true };
           const collections = await listCollections();

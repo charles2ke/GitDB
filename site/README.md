@@ -49,8 +49,8 @@ indexes:
 Queries worth trying: `users` where `role` equals `admin` (index lookup),
 `users` where `team` equals `flight` (scan of an unindexed field), and
 `products` where `tags` equals `usb-c` (one entry of a list-valued field). The
-demo is read-only, sends nothing to GitHub and does not touch the remembered
-sign-in settings.
+demo is read-only, makes no GitHub API requests and does not touch the
+remembered sign-in settings.
 
 **Exit demo** opens the sign-in form for a real repository, and so does
 linking to `#sign-in` (<https://charles2ke.github.io/GitDB/#sign-in>); the

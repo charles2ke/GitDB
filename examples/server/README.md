@@ -5,10 +5,10 @@ browse the collections ("tables") it contains, and query them.
 
 A backend-free build of this UI is published to GitHub Pages at
 <https://charles2ke.github.io/GitDB/> (source in [`site/`](../../site/)); it
-opens on a demo server with sample tables, and **Exit demo** signs in to your
-own repository. Use it if you just want to browse a repository. Run the FastAPI
-version below when you want the HTTP API or want the token to stay on a server
-you control.
+opens on a demo server with sample tables, and **Exit demo** leads to the
+sign-in form for your own repository. Use it if you just want to browse a
+repository. Run the FastAPI version below when you want the HTTP API or want the
+token to stay on a server you control.
 
 ```bash
 pip install -r examples/server/requirements.txt
