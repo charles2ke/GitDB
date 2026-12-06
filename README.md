@@ -15,8 +15,9 @@ It is a good fit for configuration, seed data, small catalogues, feature flags,
 CMS-like content and demos. It is **not** a replacement for a real database; see
 [Limitations](#limitations).
 
-Browse a repository without installing anything at
-**<https://charles2ke.github.io/GitDb/>** — see [GitDb Server](#gitdb-server).
+Try it without installing anything at **<https://charles2ke.github.io/GitDB/>**:
+the page opens GitDb Server on a demo server with sample tables — see
+[GitDb Server](#gitdb-server).
 
 ## Is it a fit?
 
@@ -138,13 +139,18 @@ async, and a small web service), see the [examples guide](examples/README.md).
 **GitDb Server** puts a browser UI in front of a GitDb repository: sign in with
 a repository and token, browse the collections ("tables") it contains, and
 query them. It is published to GitHub Pages at
-**<https://charles2ke.github.io/GitDb/>** and there is nothing to install: the
+**<https://charles2ke.github.io/GitDB/>** and there is nothing to install: the
 page is static and talks to the GitHub REST API from your browser. The token is
 kept in memory for the tab only — it is never stored and never sent anywhere but
-`api.github.com` — and a token is only needed for private repositories. The
-source lives in [`site/`](site/) and is deployed by
-[`.github/workflows/pages.yml`](.github/workflows/pages.yml) (enable Pages with
-the *GitHub Actions* source once, under **Settings → Pages**).
+`api.github.com` — and a token is only needed for private repositories.
+
+The published page opens as a demo: the UI is connected to a demo server that
+runs inside the page and serves a sample repository (users, products, feature
+flags and blog posts, with secondary indexes), so you can browse and query
+without a repository or token. **Exit demo** — or
+<https://charles2ke.github.io/GitDB/#sign-in> — opens the sign-in form for your
+own repository. The source lives in [`site/`](site/); see
+[`site/README.md`](site/README.md) for how it is deployed.
 
 [`examples/server/`](examples/server/) ships the same UI as a small FastAPI
 application, for running it locally against a repository:
@@ -635,8 +641,8 @@ the suite never touches the network.
 
 - [Examples guide](examples/README.md) — runnable CLI, import, index, snapshot,
   async and web-service samples
-- [GitDb Server](site/README.md) — the hosted browser UI
-  (<https://charles2ke.github.io/GitDb/>)
+- [GitDb Server](site/README.md) — the hosted browser UI and its demo
+  (<https://charles2ke.github.io/GitDB/>)
 - [Changelog](CHANGELOG.md)
 - [Security policy](SECURITY.md)
 

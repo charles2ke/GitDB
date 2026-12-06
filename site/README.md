@@ -1,8 +1,9 @@
 # GitDb Server on GitHub Pages
 
 The static build of [GitDb Server](../examples/server/) published at
-<https://charles2ke.github.io/GitDb/>. `index.html` is the whole site: no build
-step, no dependencies and no backend.
+<https://charles2ke.github.io/GitDB/>. `index.html` is the whole app and
+[`demo/`](demo/) holds the demo server: no build step, no dependencies and no
+backend.
 
 ![GitDb Server on GitHub Pages listing a collection](../docs/images/pages-browse.png)
 
@@ -27,6 +28,44 @@ repository layout through the GitHub REST API:
 | Indexed filter | `GET /repos/{repo}/contents/{root}/_index/{collection}/{field}.json`. |
 | Other filters | Client-side scan of the collection's documents. |
 
+## Demo
+
+The published page opens as a demo, already connected to a demo server, so
+visitors can try GitDb Server without a repository or a token. The demo server,
+[`demo/server.js`](demo/server.js), runs inside the page: the UI sends it the
+same contents API requests it sends to `api.github.com` and it answers them —
+directory listings, raw files and base64 envelopes, with GitHub-style errors
+for unknown paths and writes — from [`demo/repository.json`](demo/repository.json),
+a sample GitDb repository (`demo/shop`) with four tables and their secondary
+indexes:
+
+| Table | Documents | Indexed fields |
+| --- | --- | --- |
+| `users` | 6 people with a role, team and email | `email`, `role` |
+| `products` | 7 catalogue items with a category, price and tags | `category`, `tags` |
+| `flags` | 4 feature flags | `enabled` |
+| `posts` | 5 blog posts, published and drafts | `status`, `tags` |
+
+Queries worth trying: `users` where `role` equals `admin` (index lookup),
+`users` where `team` equals `flight` (scan of an unindexed field), and
+`products` where `tags` equals `usb-c` (one entry of a list-valued field). The
+demo is read-only, makes no GitHub API requests and does not touch the
+remembered sign-in settings.
+
+**Exit demo** opens the sign-in form for a real repository, and so does
+linking to `#sign-in` (<https://charles2ke.github.io/GitDB/#sign-in>); the
+**Try the demo** button on that form goes back to the demo.
+
+`repository.json` maps repository paths to file contents. When editing it, keep
+each index in step with its documents and keep the file formatted like
+`json.dumps(snapshot, indent=2, sort_keys=True, ensure_ascii=False)` plus a
+trailing newline: [`tests/test_site_demo.py`](../tests/test_site_demo.py) checks
+both, rebuilding every index with `gitdb.derived.build_index`. Indexed fields
+should hold strings, booleans or integers, the values whose index keys the
+browser and the Python client compute the same way.
+
+## Signing in
+
 The token is held in a JavaScript variable for the lifetime of the tab: it is
 never written to storage, never added to the URL, and only sent to
 `api.github.com`. Reloading or signing out drops it. Public repositories work
@@ -41,12 +80,25 @@ signed in, an empty result explains itself instead of leaving a blank table,
 long cell values are shown in full on hover, and status messages sit in an
 `aria-live` region so screen readers announce them.
 
-Deployment is handled by [`.github/workflows/pages.yml`](../.github/workflows/pages.yml)
-on every push to `main` that touches `site/`. Pages must be configured once with
-the *GitHub Actions* source under **Settings → Pages**.
+## Deployment
+
+The home page, <https://charles2ke.github.io/GitDB/>, opens the demo with
+either Pages source under **Settings → Pages**, so link to it rather than to a
+file inside the site:
+
+- **GitHub Actions** (recommended):
+  [`.github/workflows/pages.yml`](../.github/workflows/pages.yml) publishes this
+  directory as the site root on every push to `main` that touches `site/`.
+- **Deploy from a branch** (`main`, `/`): GitHub's Jekyll build publishes the
+  whole repository. Without a home page it would render the top-level README
+  instead, so the repository root has an [`index.html`](../index.html) that
+  forwards visitors — query string and `#sign-in` included — to `site/`.
 
 To try changes locally:
 
 ```bash
 python -m http.server --directory site 8000
 ```
+
+Then open <http://127.0.0.1:8000/> for the demo, or
+<http://127.0.0.1:8000/#sign-in> to sign in to a repository.

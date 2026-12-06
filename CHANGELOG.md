@@ -18,6 +18,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `Collection.import_records()` writes them one commit per chunk.
 - GitDb Server (`examples/server/`): a web UI that signs in to a repository,
   lists its collections and queries them.
+- GitDb Server demo: the GitHub Pages site opens the UI connected to a demo
+  server (`site/demo/`) that runs inside the page and serves a sample
+  repository, so it can be tried without a repository or token. **Exit demo**
+  (or `#sign-in`) leads to the sign-in form.
 - `AsyncWriter` and `AsyncTransaction`, the asyncio twins of `Writer` and
   `Transaction`, returned by `AsyncGitDb.writer()` and
   `AsyncGitDb.transaction()`. An `AsyncWriter` can be shared between tasks.
@@ -48,6 +52,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Support for Python 3.9 and 3.10, which are end-of-life; Python 3.11 or newer
   is now required.
+
+### Fixed
+
+- The GitHub Pages site showed the rendered README instead of GitDb Server
+  when Pages builds from the branch: a root `index.html` now forwards to
+  `site/`.
 
 ## [0.2.0] - 2026-08-29
 
