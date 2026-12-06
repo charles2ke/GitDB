@@ -1,0 +1,574 @@
+{
+  "branch": "main",
+  "files": {
+    "data/_index/flags/enabled.json": {
+      "_index": "enabled",
+      "collection": "flags",
+      "ids": {
+        "beta-search": [
+          "false"
+        ],
+        "dark-mode": [
+          "true"
+        ],
+        "new-checkout": [
+          "true"
+        ],
+        "weekly-digest": [
+          "false"
+        ]
+      },
+      "updated_at": "2026-11-30T15:20:00Z",
+      "values": {
+        "false": [
+          "beta-search",
+          "weekly-digest"
+        ],
+        "true": [
+          "dark-mode",
+          "new-checkout"
+        ]
+      }
+    },
+    "data/_index/posts/status.json": {
+      "_index": "status",
+      "collection": "posts",
+      "ids": {
+        "hello-gitdb": [
+          "published"
+        ],
+        "indexes-explained": [
+          "published"
+        ],
+        "rate-limits": [
+          "draft"
+        ],
+        "review-workflow": [
+          "published"
+        ],
+        "sharding": [
+          "draft"
+        ]
+      },
+      "updated_at": "2026-11-29T18:10:00Z",
+      "values": {
+        "draft": [
+          "rate-limits",
+          "sharding"
+        ],
+        "published": [
+          "hello-gitdb",
+          "indexes-explained",
+          "review-workflow"
+        ]
+      }
+    },
+    "data/_index/posts/tags.json": {
+      "_index": "tags",
+      "collection": "posts",
+      "ids": {
+        "hello-gitdb": [
+          "announcements"
+        ],
+        "indexes-explained": [
+          "guides",
+          "indexes"
+        ],
+        "rate-limits": [
+          "performance"
+        ],
+        "review-workflow": [
+          "guides",
+          "workflow"
+        ],
+        "sharding": [
+          "guides",
+          "performance"
+        ]
+      },
+      "updated_at": "2026-11-29T18:10:00Z",
+      "values": {
+        "announcements": [
+          "hello-gitdb"
+        ],
+        "guides": [
+          "indexes-explained",
+          "review-workflow",
+          "sharding"
+        ],
+        "indexes": [
+          "indexes-explained"
+        ],
+        "performance": [
+          "rate-limits",
+          "sharding"
+        ],
+        "workflow": [
+          "review-workflow"
+        ]
+      }
+    },
+    "data/_index/products/category.json": {
+      "_index": "category",
+      "collection": "products",
+      "ids": {
+        "chair-mesh": [
+          "furniture"
+        ],
+        "desk-oak": [
+          "furniture"
+        ],
+        "hub-usbc": [
+          "accessories"
+        ],
+        "keyboard-tkl": [
+          "peripherals"
+        ],
+        "lamp-led": [
+          "accessories"
+        ],
+        "monitor-27": [
+          "displays"
+        ],
+        "mouse-vertical": [
+          "peripherals"
+        ]
+      },
+      "updated_at": "2026-11-27T17:55:00Z",
+      "values": {
+        "accessories": [
+          "hub-usbc",
+          "lamp-led"
+        ],
+        "displays": [
+          "monitor-27"
+        ],
+        "furniture": [
+          "chair-mesh",
+          "desk-oak"
+        ],
+        "peripherals": [
+          "keyboard-tkl",
+          "mouse-vertical"
+        ]
+      }
+    },
+    "data/_index/products/tags.json": {
+      "_index": "tags",
+      "collection": "products",
+      "ids": {
+        "chair-mesh": [
+          "ergonomic"
+        ],
+        "desk-oak": [
+          "ergonomic",
+          "wood"
+        ],
+        "hub-usbc": [
+          "usb-c"
+        ],
+        "keyboard-tkl": [
+          "mechanical",
+          "usb-c"
+        ],
+        "lamp-led": [
+          "dimmable"
+        ],
+        "monitor-27": [
+          "4k",
+          "usb-c"
+        ],
+        "mouse-vertical": [
+          "ergonomic",
+          "wireless"
+        ]
+      },
+      "updated_at": "2026-11-27T17:55:00Z",
+      "values": {
+        "4k": [
+          "monitor-27"
+        ],
+        "dimmable": [
+          "lamp-led"
+        ],
+        "ergonomic": [
+          "chair-mesh",
+          "desk-oak",
+          "mouse-vertical"
+        ],
+        "mechanical": [
+          "keyboard-tkl"
+        ],
+        "usb-c": [
+          "hub-usbc",
+          "keyboard-tkl",
+          "monitor-27"
+        ],
+        "wireless": [
+          "mouse-vertical"
+        ],
+        "wood": [
+          "desk-oak"
+        ]
+      }
+    },
+    "data/_index/users/email.json": {
+      "_index": "email",
+      "collection": "users",
+      "ids": {
+        "ada": [
+          "ada@example.com"
+        ],
+        "alan": [
+          "alan@example.com"
+        ],
+        "edsger": [
+          "edsger@example.com"
+        ],
+        "grace": [
+          "grace@example.com"
+        ],
+        "katherine": [
+          "katherine@example.com"
+        ],
+        "margaret": [
+          "margaret@example.com"
+        ]
+      },
+      "updated_at": "2026-11-28T08:30:00Z",
+      "values": {
+        "ada@example.com": [
+          "ada"
+        ],
+        "alan@example.com": [
+          "alan"
+        ],
+        "edsger@example.com": [
+          "edsger"
+        ],
+        "grace@example.com": [
+          "grace"
+        ],
+        "katherine@example.com": [
+          "katherine"
+        ],
+        "margaret@example.com": [
+          "margaret"
+        ]
+      }
+    },
+    "data/_index/users/role.json": {
+      "_index": "role",
+      "collection": "users",
+      "ids": {
+        "ada": [
+          "admin"
+        ],
+        "alan": [
+          "editor"
+        ],
+        "edsger": [
+          "viewer"
+        ],
+        "grace": [
+          "admin"
+        ],
+        "katherine": [
+          "editor"
+        ],
+        "margaret": [
+          "editor"
+        ]
+      },
+      "updated_at": "2026-11-28T08:30:00Z",
+      "values": {
+        "admin": [
+          "ada",
+          "grace"
+        ],
+        "editor": [
+          "alan",
+          "katherine",
+          "margaret"
+        ],
+        "viewer": [
+          "edsger"
+        ]
+      }
+    },
+    "data/flags/beta-search.json": {
+      "_created_at": "2026-11-09T08:00:00Z",
+      "_id": "beta-search",
+      "_rev": 1,
+      "_updated_at": "2026-11-09T08:00:00Z",
+      "description": "Full-text search over posts",
+      "enabled": false,
+      "owner": "alan",
+      "rollout_percent": 0
+    },
+    "data/flags/dark-mode.json": {
+      "_created_at": "2026-11-09T08:05:00Z",
+      "_id": "dark-mode",
+      "_rev": 3,
+      "_updated_at": "2026-11-23T12:00:00Z",
+      "description": "Dark theme for the dashboard",
+      "enabled": true,
+      "owner": "ada",
+      "rollout_percent": 100
+    },
+    "data/flags/new-checkout.json": {
+      "_created_at": "2026-11-09T08:10:00Z",
+      "_id": "new-checkout",
+      "_rev": 4,
+      "_updated_at": "2026-11-30T15:20:00Z",
+      "description": "Single-page checkout flow",
+      "enabled": true,
+      "owner": "grace",
+      "rollout_percent": 25
+    },
+    "data/flags/weekly-digest.json": {
+      "_created_at": "2026-11-09T08:15:00Z",
+      "_id": "weekly-digest",
+      "_rev": 1,
+      "_updated_at": "2026-11-09T08:15:00Z",
+      "description": "Weekly summary email",
+      "enabled": false,
+      "owner": "katherine",
+      "rollout_percent": 0
+    },
+    "data/posts/hello-gitdb.json": {
+      "_created_at": "2026-11-03T09:00:00Z",
+      "_id": "hello-gitdb",
+      "_rev": 2,
+      "_updated_at": "2026-11-03T09:30:00Z",
+      "author": "ada",
+      "published_at": "2026-11-03",
+      "status": "published",
+      "summary": "Why our content lives in a Git repository.",
+      "tags": [
+        "announcements"
+      ],
+      "title": "Hello, GitDb"
+    },
+    "data/posts/indexes-explained.json": {
+      "_created_at": "2026-11-10T14:00:00Z",
+      "_id": "indexes-explained",
+      "_rev": 1,
+      "_updated_at": "2026-11-10T14:00:00Z",
+      "author": "grace",
+      "published_at": "2026-11-10",
+      "status": "published",
+      "summary": "One file per indexed field, updated in the same commit as the document.",
+      "tags": [
+        "guides",
+        "indexes"
+      ],
+      "title": "How secondary indexes work"
+    },
+    "data/posts/rate-limits.json": {
+      "_created_at": "2026-11-24T10:00:00Z",
+      "_id": "rate-limits",
+      "_rev": 3,
+      "_updated_at": "2026-11-29T18:10:00Z",
+      "author": "alan",
+      "status": "draft",
+      "summary": "ETags, bulk blob reads and request pacing.",
+      "tags": [
+        "performance"
+      ],
+      "title": "Living with the API rate limit"
+    },
+    "data/posts/review-workflow.json": {
+      "_created_at": "2026-11-16T11:00:00Z",
+      "_id": "review-workflow",
+      "_rev": 2,
+      "_updated_at": "2026-11-17T08:45:00Z",
+      "author": "margaret",
+      "published_at": "2026-11-17",
+      "status": "published",
+      "summary": "Every write is a commit, so data changes get diffs and reviews.",
+      "tags": [
+        "guides",
+        "workflow"
+      ],
+      "title": "Reviewing data changes in pull requests"
+    },
+    "data/posts/sharding.json": {
+      "_created_at": "2026-11-26T15:30:00Z",
+      "_id": "sharding",
+      "_rev": 1,
+      "_updated_at": "2026-11-26T15:30:00Z",
+      "author": "katherine",
+      "status": "draft",
+      "summary": "Nested directories keep listings small.",
+      "tags": [
+        "guides",
+        "performance"
+      ],
+      "title": "Sharding large collections"
+    },
+    "data/products/chair-mesh.json": {
+      "_created_at": "2026-11-06T10:00:00Z",
+      "_id": "chair-mesh",
+      "_rev": 1,
+      "_updated_at": "2026-11-06T10:00:00Z",
+      "category": "furniture",
+      "in_stock": true,
+      "name": "Mesh office chair",
+      "price_cents": 32900,
+      "tags": [
+        "ergonomic"
+      ]
+    },
+    "data/products/desk-oak.json": {
+      "_created_at": "2026-11-06T10:02:00Z",
+      "_id": "desk-oak",
+      "_rev": 3,
+      "_updated_at": "2026-11-25T14:15:00Z",
+      "category": "furniture",
+      "in_stock": true,
+      "name": "Oak standing desk",
+      "price_cents": 54900,
+      "tags": [
+        "ergonomic",
+        "wood"
+      ]
+    },
+    "data/products/hub-usbc.json": {
+      "_created_at": "2026-11-06T10:05:00Z",
+      "_id": "hub-usbc",
+      "_rev": 1,
+      "_updated_at": "2026-11-06T10:05:00Z",
+      "category": "accessories",
+      "in_stock": true,
+      "name": "7-port USB-C hub",
+      "price_cents": 3900,
+      "tags": [
+        "usb-c"
+      ]
+    },
+    "data/products/keyboard-tkl.json": {
+      "_created_at": "2026-11-06T10:07:00Z",
+      "_id": "keyboard-tkl",
+      "_rev": 2,
+      "_updated_at": "2026-11-21T09:40:00Z",
+      "category": "peripherals",
+      "in_stock": true,
+      "name": "Tenkeyless keyboard",
+      "price_cents": 8900,
+      "tags": [
+        "mechanical",
+        "usb-c"
+      ]
+    },
+    "data/products/lamp-led.json": {
+      "_created_at": "2026-11-06T10:09:00Z",
+      "_id": "lamp-led",
+      "_rev": 1,
+      "_updated_at": "2026-11-06T10:09:00Z",
+      "category": "accessories",
+      "in_stock": false,
+      "name": "Dimmable LED desk lamp",
+      "price_cents": 2900,
+      "tags": [
+        "dimmable"
+      ]
+    },
+    "data/products/monitor-27.json": {
+      "_created_at": "2026-11-06T10:11:00Z",
+      "_id": "monitor-27",
+      "_rev": 2,
+      "_updated_at": "2026-11-27T17:55:00Z",
+      "category": "displays",
+      "in_stock": true,
+      "name": "27-inch 4K monitor",
+      "price_cents": 37900,
+      "tags": [
+        "4k",
+        "usb-c"
+      ]
+    },
+    "data/products/mouse-vertical.json": {
+      "_created_at": "2026-11-06T10:13:00Z",
+      "_id": "mouse-vertical",
+      "_rev": 1,
+      "_updated_at": "2026-11-06T10:13:00Z",
+      "category": "peripherals",
+      "in_stock": false,
+      "name": "Vertical wireless mouse",
+      "price_cents": 4900,
+      "tags": [
+        "ergonomic",
+        "wireless"
+      ]
+    },
+    "data/users/ada.json": {
+      "_created_at": "2026-11-02T09:00:00Z",
+      "_id": "ada",
+      "_rev": 1,
+      "_updated_at": "2026-11-02T09:00:00Z",
+      "active": true,
+      "email": "ada@example.com",
+      "name": "Ada Lovelace",
+      "role": "admin",
+      "team": "platform"
+    },
+    "data/users/alan.json": {
+      "_created_at": "2026-11-02T09:05:00Z",
+      "_id": "alan",
+      "_rev": 2,
+      "_updated_at": "2026-11-20T16:42:00Z",
+      "active": true,
+      "email": "alan@example.com",
+      "name": "Alan Turing",
+      "role": "editor",
+      "team": "research"
+    },
+    "data/users/edsger.json": {
+      "_created_at": "2026-11-03T10:12:00Z",
+      "_id": "edsger",
+      "_rev": 3,
+      "_updated_at": "2026-11-28T08:30:00Z",
+      "active": false,
+      "email": "edsger@example.com",
+      "name": "Edsger Dijkstra",
+      "role": "viewer",
+      "team": "research"
+    },
+    "data/users/grace.json": {
+      "_created_at": "2026-11-02T09:10:00Z",
+      "_id": "grace",
+      "_rev": 1,
+      "_updated_at": "2026-11-02T09:10:00Z",
+      "active": true,
+      "email": "grace@example.com",
+      "name": "Grace Hopper",
+      "role": "admin",
+      "team": "compilers"
+    },
+    "data/users/katherine.json": {
+      "_created_at": "2026-11-04T13:20:00Z",
+      "_id": "katherine",
+      "_rev": 1,
+      "_updated_at": "2026-11-04T13:20:00Z",
+      "active": true,
+      "email": "katherine@example.com",
+      "name": "Katherine Johnson",
+      "role": "editor",
+      "team": "flight"
+    },
+    "data/users/margaret.json": {
+      "_created_at": "2026-11-04T13:25:00Z",
+      "_id": "margaret",
+      "_rev": 2,
+      "_updated_at": "2026-11-18T11:05:00Z",
+      "active": true,
+      "email": "margaret@example.com",
+      "name": "Margaret Hamilton",
+      "role": "editor",
+      "team": "flight"
+    }
+  },
+  "repo": "demo/shop",
+  "root": "data"
+}
