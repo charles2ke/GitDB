@@ -9,72 +9,168 @@
       content="Browse and query a GitDb repository straight from the browser, or try the demo."
     />
     <style>
-      :root { color-scheme: light dark; --line: #d0d7de; --accent: #0969da; }
+      :root {
+        color-scheme: light dark;
+        --bg: #f6f8fa; --surface: #ffffff; --surface-2: #f6f8fa; --text: #1f2328;
+        --muted: #59636e; --line: #d1d9e0; --accent: #0969da; --accent-hover: #0757b8; --primary-text: #fff;
+        --accent-soft: rgba(9, 105, 218, .1); --error: #cf222e; --success: #1a7f37;
+        --radius: 10px; --shadow: 0 1px 2px rgba(31, 35, 40, .06), 0 4px 16px rgba(31, 35, 40, .06);
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0d1117; --surface: #151b23; --surface-2: #1c2330; --text: #e6edf3;
+          --muted: #9198a1; --line: #30363d; --accent: #4493f8; --accent-hover: #6aa8fa; --primary-text: #0d1117;
+          --accent-soft: rgba(68, 147, 248, .15); --error: #ff7b72; --success: #3fb950;
+          --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 4px 16px rgba(0, 0, 0, .3);
+        }
+      }
       * { box-sizing: border-box; }
-      body { margin: 0; font: 14px/1.5 system-ui, sans-serif; }
-      header { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem;
-               padding: .75rem 1rem; border-bottom: 1px solid var(--line); }
-      header h1 { font-size: 1rem; margin: 0; }
-      #connection { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-      main { display: flex; min-height: calc(100vh - 3.25rem); }
-      nav { width: 15rem; flex: none; border-right: 1px solid var(--line); padding: 1rem; }
-      nav h2 { font-size: .8rem; margin: 0 0 .5rem; }
-      nav button { display: block; width: 100%; text-align: left; margin-bottom: .25rem;
-                   padding: .35rem .5rem; border: 1px solid transparent; border-radius: 6px;
-                   background: none; cursor: pointer; font: inherit; }
-      nav button[aria-current="true"] { border-color: var(--accent); color: var(--accent); }
-      section { flex: 1; min-width: 0; padding: 1rem; overflow: auto; }
-      form { display: flex; flex-wrap: wrap; gap: .5rem; align-items: flex-end; }
-      label { display: flex; flex-direction: column; gap: .25rem; font-size: .8rem; }
-      input { padding: .35rem .5rem; border: 1px solid var(--line); border-radius: 6px;
-              font: inherit; min-width: 12rem; max-width: 100%; }
-      button.primary { padding: .4rem .9rem; border: 1px solid var(--accent); border-radius: 6px;
-                       background: var(--accent); color: #fff; cursor: pointer; font: inherit; }
-      button.secondary { padding: .4rem .9rem; border: 1px solid var(--accent); border-radius: 6px;
-                         background: none; color: var(--accent); cursor: pointer; font: inherit; }
+      body { margin: 0; font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+             background: var(--bg); color: var(--text); }
+      a { color: var(--accent); }
+      header { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap;
+               align-items: center; gap: .5rem 1rem; padding: .65rem 1.25rem;
+               background: var(--surface); border-bottom: 1px solid var(--line); }
+      .brand { display: flex; align-items: center; gap: .5rem; }
+      .brand svg { flex: none; }
+      header h1 { font-size: 1.05rem; margin: 0; letter-spacing: -.01em; }
+      #connection { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--muted);
+                    font-size: .85rem; }
+      #connection:not(:empty) { flex: 0 1 auto; padding: .15rem .65rem; border: 1px solid var(--line);
+                                border-radius: 999px; background: var(--surface-2);
+                                font-family: ui-monospace, monospace; font-size: .78rem; }
+      .spacer { flex: 1; }
+      .source { color: var(--muted); font-size: .85rem; text-decoration: none; }
+      .source:hover { color: var(--accent); text-decoration: underline; }
+      main { display: flex; min-height: calc(100vh - 3.4rem); }
+      nav { width: 15rem; flex: none; border-right: 1px solid var(--line); padding: 1.25rem 1rem;
+            background: var(--surface); }
+      nav h2 { font-size: .72rem; margin: 0 0 .6rem; padding: 0 .5rem; color: var(--muted);
+               text-transform: uppercase; letter-spacing: .06em; }
+      nav button { display: flex; align-items: center; gap: .5rem; width: 100%; text-align: left;
+                   margin-bottom: .2rem; padding: .45rem .6rem; border: 1px solid transparent;
+                   border-radius: 8px; background: none; color: var(--text); cursor: pointer;
+                   font: inherit; }
+      nav button::before { content: ""; flex: none; width: .9rem; height: .9rem; border-radius: 3px;
+                           border: 1.5px solid currentColor; opacity: .55;
+                           background: linear-gradient(currentColor, currentColor) 0 33% / 100% 1.5px no-repeat; }
+      nav button:hover { background: var(--surface-2); }
+      nav button[aria-current="true"] { border-color: transparent; background: var(--accent-soft);
+                                        color: var(--accent); font-weight: 600; }
+      nav button[aria-current="true"]::before { opacity: 1; }
+      #collections p { margin: 0; padding: 0 .5rem; color: var(--muted); }
+      section { flex: 1; min-width: 0; padding: 1.5rem; overflow: auto; }
+      .panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+               box-shadow: var(--shadow); padding: 1rem 1.25rem; }
+      form { display: flex; flex-wrap: wrap; gap: .75rem; align-items: flex-end; }
+      label { display: flex; flex-direction: column; gap: .3rem; font-size: .8rem; font-weight: 600;
+              color: var(--muted); }
+      input { padding: .45rem .65rem; border: 1px solid var(--line); border-radius: 8px;
+              background: var(--surface); color: var(--text); font: inherit; font-weight: 400;
+              min-width: 12rem; max-width: 100%; transition: border-color .15s, box-shadow .15s; }
+      input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); outline: none; }
+      #query label { flex: 1 1 9rem; min-width: 0; }
+      #query label:has(input[name="limit"]) { flex: 0 0 6rem; }
+      #query input { width: 100%; min-width: 0; }
+      button.primary, button.secondary { padding: .5rem 1rem; border: 1px solid var(--accent);
+                                         border-radius: 8px; cursor: pointer; font: inherit;
+                                         font-weight: 600; transition: background .15s, color .15s; }
+      button.primary { background: var(--accent); color: var(--primary-text); }
+      button.primary:hover:not([disabled]) { background: var(--accent-hover); border-color: var(--accent-hover); }
+      button.secondary { background: var(--surface); color: var(--accent); }
+      button.secondary:hover:not([disabled]) { background: var(--accent-soft); }
+      header button.primary { padding: .35rem .85rem; }
       .actions { display: flex; flex-wrap: wrap; gap: .5rem; }
-      .table-wrap { margin-top: 1rem; overflow-x: auto; -webkit-overflow-scrolling: touch; }
-      table { border-collapse: collapse; width: auto; min-width: 100%; }
-      th, td { border: 1px solid var(--line); padding: .35rem .5rem; text-align: left;
+      .examples { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-bottom: 1rem; }
+      .examples-label { font-size: .8rem; font-weight: 600; color: var(--muted); }
+      .examples button { display: inline-flex; align-items: center; gap: .4rem; padding: .3rem .7rem;
+                         border: 1px solid var(--line); border-radius: 999px; background: var(--surface);
+                         color: var(--text); cursor: pointer; font: inherit; font-size: .8rem; }
+      .examples button:hover:not([disabled]) { border-color: var(--accent); color: var(--accent); }
+      .examples code { font-family: ui-monospace, monospace; font-size: .78rem; }
+      .examples small { padding: 0 .4rem; border-radius: 999px; background: var(--surface-2);
+                        color: var(--muted); font-size: .7rem; }
+      .table-wrap { margin-top: 1rem; overflow: auto; -webkit-overflow-scrolling: touch;
+                    max-height: calc(100vh - 17rem); border: 1px solid var(--line);
+                    border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow); }
+      .table-wrap:not(:has(tr)) { display: none; }
+      table { border-collapse: separate; border-spacing: 0; width: auto; min-width: 100%; }
+      th, td { border-bottom: 1px solid var(--line); padding: .5rem .75rem; text-align: left;
                vertical-align: top; font-family: ui-monospace, monospace; font-size: .8rem;
-               max-width: 16rem; overflow-wrap: anywhere; }
-      th { background: rgba(127, 127, 127, .12); white-space: nowrap; }
-      .status { margin-top: .75rem; }
-      .error { color: #cf222e; }
-      .empty { margin-top: 1rem; color: #57606a; }
+               white-space: nowrap; }
+      .clip { display: block; max-width: 16rem; overflow: hidden; text-overflow: ellipsis; }
+      .show-full .clip { width: max-content; white-space: pre-wrap; overflow-wrap: anywhere; }
+      th + th, td + td { border-left: 1px solid var(--line); }
+      th { position: sticky; top: 0; z-index: 1; background: var(--surface-2);
+           font-family: system-ui, sans-serif; font-weight: 600; color: var(--muted); }
+      tr:last-child td { border-bottom: none; }
+      tr:nth-child(odd) td { background: rgba(127, 127, 127, .04); }
+      tr:hover td { background: var(--accent-soft); }
+      .status { margin: .75rem 0 0; color: var(--muted); }
+      .status:empty { margin: 0; }
+      .error { color: var(--error) !important; }
+      .empty { margin-top: 1rem; padding: 2rem 1rem; text-align: center; color: var(--muted);
+               border: 1px dashed var(--line); border-radius: var(--radius); }
       .hidden { display: none !important; }
       button[disabled] { opacity: .6; cursor: progress; }
       :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-      #login { max-width: 26rem; margin: 3rem auto; display: block; padding: 0 1rem; }
-      #login label { margin-bottom: .5rem; }
+      #login { max-width: 28rem; margin: 3rem auto; display: block; padding: 1.75rem; }
+      #login h2 { margin: 0 0 .25rem; font-size: 1.25rem; }
+      #login .lead { margin: 0 0 1.25rem; color: var(--muted); }
+      #login label { margin-bottom: .75rem; }
       #login input { width: 100%; }
-      #login p.note { font-size: .8rem; color: #57606a; }
+      #login .actions { margin-top: .5rem; }
+      #login .actions button { flex: 1 1 0; white-space: nowrap; }
+      #login p.note { font-size: .8rem; color: var(--muted); margin: .75rem 0 0; }
+      #login-status + p.note { margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--line); }
 
       /* Phones and narrow windows: stack the layout and grow the tap targets. */
       @media (max-width: 48rem) {
+        header { position: static; padding: .6rem 1rem; }
+        .source { display: none; }
+        #connection:not(:empty) { order: 1; }
         main { flex-direction: column; min-height: 0; }
         nav { width: auto; border-right: none; border-bottom: 1px solid var(--line);
               padding: .75rem 1rem; }
+        nav h2 { padding: 0; }
         #collections { display: flex; flex-wrap: wrap; gap: .5rem; }
         nav button { width: auto; min-width: 0; max-width: 100%; margin: 0; min-height: 2.75rem;
                      overflow-wrap: anywhere; border-color: var(--line); padding: .5rem .75rem; }
+        nav button[aria-current="true"] { border-color: var(--accent); }
         section { padding: 1rem; overflow: visible; }
+        .panel { padding: 1rem; }
         label { flex: 1 1 100%; font-size: .9rem; }
+        #query label, #query label:has(input[name="limit"]) { flex: 1 1 8rem; }
         input { width: 100%; min-width: 0; font-size: 16px; min-height: 2.75rem; }
         button.primary, button.secondary { width: 100%; min-height: 2.75rem; }
-        header button.primary { width: auto; padding: .4rem .9rem; }
-        #login { margin: 1.5rem auto; }
+        header button.primary { width: auto; min-height: 0; padding: .4rem .9rem; }
+        .examples button { min-height: 2.5rem; }
+        .table-wrap { max-height: none; }
+        #login { max-width: min(28rem, calc(100% - 2rem)); margin: 1rem auto; padding: 1.25rem; }
+        #login .actions button { flex: 1 1 100%; }
       }
     </style>
   </head>
   <body>
     <header>
-      <h1>GitDb Server</h1>
+      <div class="brand">
+        <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <rect width="24" height="24" rx="6" fill="#0969da" />
+          <ellipse cx="12" cy="7.5" rx="6" ry="2.5" fill="none" stroke="#fff" stroke-width="1.6" />
+          <path d="M6 7.5v9c0 1.4 2.7 2.5 6 2.5s6-1.1 6-2.5v-9M6 12c0 1.4 2.7 2.5 6 2.5s6-1.1 6-2.5"
+                fill="none" stroke="#fff" stroke-width="1.6" />
+        </svg>
+        <h1>GitDb Server</h1>
+      </div>
       <span id="connection"></span>
+      <span class="spacer"></span>
+      <a class="source" href="https://github.com/charles2ke/GitDB">GitHub</a>
       <button id="logout" class="primary hidden" type="button">Sign out</button>
     </header>
 
-    <form id="login">
+    <form id="login" class="panel">
+      <h2>Open a repository</h2>
+      <p class="lead">Browse and query a GitDb repository straight from your browser.</p>
       <label>Repository <input name="repo" placeholder="owner/name" required autocomplete="off" /></label>
       <label>Token <input name="token" type="password" placeholder="github_pat_... (optional for public repositories)" autocomplete="off" /></label>
       <label>Branch <input name="branch" value="main" autocomplete="off" /></label>
@@ -103,7 +199,19 @@
         <div id="collections"></div>
       </nav>
       <section>
-        <form id="query">
+        <div id="examples" class="examples hidden">
+          <span class="examples-label">Try an example:</span>
+          <button type="button" data-collection="users" data-field="role" data-value="admin">
+            <code>users · role = admin</code><small>index</small>
+          </button>
+          <button type="button" data-collection="users" data-field="team" data-value="flight">
+            <code>users · team = flight</code><small>scan</small>
+          </button>
+          <button type="button" data-collection="products" data-field="tags" data-value="usb-c">
+            <code>products · tags = usb-c</code><small>list field</small>
+          </button>
+        </div>
+        <form id="query" class="panel">
           <label>Table <input name="collection" required autocomplete="off" /></label>
           <label>Field <input name="field" placeholder="(all documents)" autocomplete="off" /></label>
           <label>Equals <input name="value" autocomplete="off" /></label>
@@ -112,6 +220,7 @@
         </form>
         <p id="query-status" class="status" role="status" aria-live="polite"></p>
         <p id="query-empty" class="empty hidden"></p>
+        <button id="show-full" class="secondary hidden" type="button" aria-pressed="false">Show full values</button>
         <div class="table-wrap"><table id="results"></table></div>
       </section>
     </main>
@@ -317,7 +426,12 @@
           button.type = "button";
           button.textContent = name;
           button.addEventListener("click", () => {
-            $("#query").collection.value = name;
+            if (querying) return;
+            /* Browsing a table shows all of it, so drop any filter left in the form. */
+            const form = $("#query");
+            form.collection.value = name;
+            form.field.value = "";
+            form.value.value = "";
             runQuery();
           });
           container.append(button);
@@ -326,18 +440,22 @@
 
       function cell(tag, value) {
         const element = document.createElement(tag);
-        element.textContent =
+        const text = document.createElement("span");
+        text.className = "clip";
+        text.textContent =
           value === undefined ? "" : typeof value === "object" && value !== null
             ? JSON.stringify(value)
             : String(value);
+        element.append(text);
         /* Cells are clipped to keep the table readable; show the full value on hover. */
-        if (element.textContent) element.title = element.textContent;
+        if (text.textContent) element.title = text.textContent;
         return element;
       }
 
       function showResults(columns, documents) {
         const table = $("#results");
         table.replaceChildren();
+        $("#show-full").classList.toggle("hidden", !documents.length);
         if (!documents.length) return;
         const head = document.createElement("tr");
         for (const column of columns) head.append(cell("th", column));
@@ -388,7 +506,7 @@
             }
           }
         } catch (error) {
-          $("#results").replaceChildren();
+          showResults([], []);
           say(status, error.message, true);
         } finally {
           querying = false;
@@ -404,11 +522,11 @@
         $("#workspace").classList.remove("hidden");
         $("#logout").classList.remove("hidden");
         showCollections(collections);
+        $("#examples").classList.toggle("hidden", !session.demo);
         if (session.demo) {
           say(
             $("#query-status"),
-            'Pick a table to browse it, or filter one: for example Table "users", ' +
-              'Field "role", Equals "admin".',
+            "Pick a table to browse it, filter one with the form, or try an example above.",
             false,
           );
         }
@@ -445,6 +563,7 @@
           connected(collections);
         } catch (error) {
           session = null;
+          form.classList.remove("hidden");
           say($("#login-status"), error.message, true);
         } finally {
           busy(form, false, label, $("#try-demo"));
@@ -484,12 +603,30 @@
 
       $("#try-demo").addEventListener("click", startDemo);
 
+      $("#show-full").addEventListener("click", (event) => {
+        const expanded = event.currentTarget.getAttribute("aria-pressed") !== "true";
+        event.currentTarget.setAttribute("aria-pressed", String(expanded));
+        $(".table-wrap").classList.toggle("show-full", expanded);
+      });
+
       $("#logout").addEventListener("click", () => {
         session = null;
         /* Come back to the sign-in form rather than reopening the demo. */
         history.replaceState(null, "", "#sign-in");
         location.reload();
       });
+
+      /* Example queries fill in the form and run it, so the demo is one click away. */
+      for (const example of $("#examples").querySelectorAll("button")) {
+        example.addEventListener("click", () => {
+          if (querying) return;
+          const form = $("#query");
+          form.collection.value = example.dataset.collection;
+          form.field.value = example.dataset.field;
+          form.value.value = example.dataset.value;
+          runQuery();
+        });
+      }
 
       $("#query").addEventListener("submit", (event) => {
         event.preventDefault();
@@ -504,7 +641,11 @@
       }
       /* Visitors land in the demo; #sign-in opens the sign-in form instead. */
       if (location.hash === "#sign-in") loginForm.repo.focus();
-      else startDemo();
+      else {
+        /* Skip flashing the sign-in form while the demo opens; it comes back if the demo fails. */
+        loginForm.classList.add("hidden");
+        startDemo();
+      }
     </script>
   </body>
 </html>

@@ -7,9 +7,9 @@ backend.
 
 ![GitDb Server on GitHub Pages listing a collection](../docs/images/pages-browse.png)
 
-The page is responsive, so the same build works on a phone: the table list
-becomes a row of chips, the query fields stack full width with touch-sized
-controls, and the results table scrolls sideways.
+The page follows the system light or dark theme and is responsive, so the same
+build works on a phone: the table list becomes a row of chips, the query fields
+wrap into touch-sized rows, and the results table scrolls sideways.
 
 <p>
   <img width="240" alt="Sign-in form on a phone" src="../docs/images/mobile-sign-in.png" />
@@ -46,10 +46,11 @@ indexes:
 | `flags` | 4 feature flags | `enabled` |
 | `posts` | 5 blog posts, published and drafts | `status`, `tags` |
 
-Queries worth trying: `users` where `role` equals `admin` (index lookup),
-`users` where `team` equals `flight` (scan of an unindexed field), and
-`products` where `tags` equals `usb-c` (one entry of a list-valued field). The
-demo is read-only, makes no GitHub API requests and does not touch the
+Queries worth trying, each one click away under **Try an example** in the
+demo: `users` where `role` equals `admin` (index lookup), `users` where `team`
+equals `flight` (scan of an unindexed field), and `products` where `tags`
+equals `usb-c` (one entry of a list-valued field). Picking a table in the
+sidebar clears the filter and lists the whole table. The demo is read-only, makes no GitHub API requests and does not touch the
 remembered sign-in settings.
 
 **Exit demo** opens the sign-in form for a real repository, and so does
@@ -77,7 +78,9 @@ Small things the page does to stay pleasant to use: the sign-in and query
 buttons disable themselves while a request is in flight (a scan over an
 unindexed field can take a while), focus moves to the query form once you are
 signed in, an empty result explains itself instead of leaving a blank table,
-long cell values are shown in full on hover, and status messages sit in an
+long cell values are clipped with an ellipsis and shown in full on hover or
+with the **Show full values** button, the
+column headers stay visible while scrolling a long result, and status messages sit in an
 `aria-live` region so screen readers announce them.
 
 ## Deployment
