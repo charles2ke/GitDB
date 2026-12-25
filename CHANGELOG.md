@@ -22,6 +22,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   server (`site/demo/`) that runs inside the page and serves a sample
   repository, so it can be tried without a repository or token. **Exit demo**
   (or `#sign-in`) leads to the sign-in form.
+- GitDb Server demo design: light and dark themes, card-style sign-in and query
+  panels, a results table with sticky headers and clipped cells, and one-click
+  example queries in the demo.
 - `AsyncWriter` and `AsyncTransaction`, the asyncio twins of `Writer` and
   `Transaction`, returned by `AsyncGitDb.writer()` and
   `AsyncGitDb.transaction()`. An `AsyncWriter` can be shared between tasks.
