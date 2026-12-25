@@ -106,7 +106,7 @@
       tr:nth-child(odd) td { background: rgba(127, 127, 127, .04); }
       tr:hover td { background: var(--accent-soft); }
       .status { margin: .75rem 0 0; color: var(--muted); }
-      .status:empty { display: none; }
+      .status:empty { margin: 0; }
       .error { color: var(--error) !important; }
       .empty { margin-top: 1rem; padding: 2rem 1rem; text-align: center; color: var(--muted);
                border: 1px dashed var(--line); border-radius: var(--radius); }
@@ -145,7 +145,7 @@
         header button.primary { width: auto; min-height: 0; padding: .4rem .9rem; }
         .examples button { min-height: 2.5rem; }
         .table-wrap { max-height: none; }
-        #login { margin: 1rem; padding: 1.25rem; }
+        #login { max-width: min(28rem, calc(100% - 2rem)); margin: 1rem auto; padding: 1.25rem; }
         #login .actions button { flex: 1 1 100%; }
       }
     </style>
