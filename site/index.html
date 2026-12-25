@@ -12,14 +12,14 @@
       :root {
         color-scheme: light dark;
         --bg: #f6f8fa; --surface: #ffffff; --surface-2: #f6f8fa; --text: #1f2328;
-        --muted: #59636e; --line: #d1d9e0; --accent: #0969da; --accent-hover: #0757b8;
+        --muted: #59636e; --line: #d1d9e0; --accent: #0969da; --accent-hover: #0757b8; --primary-text: #fff;
         --accent-soft: rgba(9, 105, 218, .1); --error: #cf222e; --success: #1a7f37;
         --radius: 10px; --shadow: 0 1px 2px rgba(31, 35, 40, .06), 0 4px 16px rgba(31, 35, 40, .06);
       }
       @media (prefers-color-scheme: dark) {
         :root {
           --bg: #0d1117; --surface: #151b23; --surface-2: #1c2330; --text: #e6edf3;
-          --muted: #9198a1; --line: #30363d; --accent: #4493f8; --accent-hover: #6aa8fa;
+          --muted: #9198a1; --line: #30363d; --accent: #4493f8; --accent-hover: #6aa8fa; --primary-text: #0d1117;
           --accent-soft: rgba(68, 147, 248, .15); --error: #ff7b72; --success: #3fb950;
           --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 4px 16px rgba(0, 0, 0, .3);
         }
@@ -75,7 +75,7 @@
       button.primary, button.secondary { padding: .5rem 1rem; border: 1px solid var(--accent);
                                          border-radius: 8px; cursor: pointer; font: inherit;
                                          font-weight: 600; transition: background .15s, color .15s; }
-      button.primary { background: var(--accent); color: #fff; }
+      button.primary { background: var(--accent); color: var(--primary-text); }
       button.primary:hover:not([disabled]) { background: var(--accent-hover); border-color: var(--accent-hover); }
       button.secondary { background: var(--surface); color: var(--accent); }
       button.secondary:hover:not([disabled]) { background: var(--accent-soft); }
@@ -99,6 +99,7 @@
                vertical-align: top; font-family: ui-monospace, monospace; font-size: .8rem;
                white-space: nowrap; }
       .clip { display: block; max-width: 16rem; overflow: hidden; text-overflow: ellipsis; }
+      .show-full .clip { width: max-content; white-space: pre-wrap; overflow-wrap: anywhere; }
       th + th, td + td { border-left: 1px solid var(--line); }
       th { position: sticky; top: 0; z-index: 1; background: var(--surface-2);
            font-family: system-ui, sans-serif; font-weight: 600; color: var(--muted); }
@@ -219,6 +220,7 @@
         </form>
         <p id="query-status" class="status" role="status" aria-live="polite"></p>
         <p id="query-empty" class="empty hidden"></p>
+        <button id="show-full" class="secondary hidden" type="button" aria-pressed="false">Show full values</button>
         <div class="table-wrap"><table id="results"></table></div>
       </section>
     </main>
@@ -453,6 +455,7 @@
       function showResults(columns, documents) {
         const table = $("#results");
         table.replaceChildren();
+        $("#show-full").classList.toggle("hidden", !documents.length);
         if (!documents.length) return;
         const head = document.createElement("tr");
         for (const column of columns) head.append(cell("th", column));
@@ -503,7 +506,7 @@
             }
           }
         } catch (error) {
-          $("#results").replaceChildren();
+          showResults([], []);
           say(status, error.message, true);
         } finally {
           querying = false;
@@ -599,6 +602,12 @@
       });
 
       $("#try-demo").addEventListener("click", startDemo);
+
+      $("#show-full").addEventListener("click", (event) => {
+        const expanded = event.currentTarget.getAttribute("aria-pressed") !== "true";
+        event.currentTarget.setAttribute("aria-pressed", String(expanded));
+        $(".table-wrap").classList.toggle("show-full", expanded);
+      });
 
       $("#logout").addEventListener("click", () => {
         session = null;

@@ -78,7 +78,8 @@ Small things the page does to stay pleasant to use: the sign-in and query
 buttons disable themselves while a request is in flight (a scan over an
 unindexed field can take a while), focus moves to the query form once you are
 signed in, an empty result explains itself instead of leaving a blank table,
-long cell values are clipped with an ellipsis and shown in full on hover, the
+long cell values are clipped with an ellipsis and shown in full on hover or
+with the **Show full values** button, the
 column headers stay visible while scrolling a long result, and status messages sit in an
 `aria-live` region so screen readers announce them.
 
