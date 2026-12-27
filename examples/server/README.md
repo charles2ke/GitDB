@@ -48,7 +48,10 @@ results table scrolls sideways.
 The token is exchanged for an opaque, `HttpOnly` session cookie and is kept in
 the server process memory only. Sessions are per process and are dropped on
 sign-out or restart, so run the server locally next to the browser that uses it
-rather than exposing it to a network. The repository, branch and data root are
+rather than exposing it to a network. Sessions have no server-side expiry or
+capacity limit, and the cookie is not marked Secure. This example is not a
+production or multi-user service; do not use production credentials with it.
+The repository, branch and data root are
 remembered in the browser's `localStorage` and prefilled on the next visit; the
 token never is.
 
