@@ -656,7 +656,7 @@ requirements. Current status:
 | Environments | The library takes explicit constructor options; separate repositories, branches and credentials for development, staging and production are the deployer's responsibility. |
 | Documentation | Setup and architecture are in this README; see [CONTRIBUTING.md](CONTRIBUTING.md), [LICENSE](LICENSE) and [SECURITY.md](SECURITY.md). A production deployment guide is not yet available. |
 | Releases | Version and changelog are maintained; reproducible release builds and a documented release procedure are not established. |
-| Reliability | Clients provide configurable timeouts, retries and `close()`; graceful shutdown of a host application and workload-specific load validation remain the deployer's responsibility. |
+| Reliability | Clients provide configurable timeouts, retries and `close()` / `aclose()`; graceful shutdown of a host application and workload-specific load validation remain the deployer's responsibility. |
 
 The examples use `GITHUB_TOKEN` and `GITDB_REPO`; some also accept
 `GITDB_BRANCH` (default `main`). The library itself takes these values as
