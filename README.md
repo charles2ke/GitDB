@@ -25,7 +25,7 @@ the page opens GitDb Server on a demo server with sample tables — see
 | --- | --- |
 | Configuration, feature flags, seed data | High write throughput: a branch ref serializes writes |
 | Small catalogues, CMS-like content, demos | Large datasets: keep a repository below ~1 GB |
-| Data that benefits from review and history | Joins, aggregations or server-side sorting |
+| Data that benefits from review and history | Joins or server-side query execution |
 | Read-mostly workloads behind a cache | Low-latency or multi-document transactional work |
 
 ## Why GitDb
@@ -33,7 +33,8 @@ the page opens GitDb Server on a demo server with sample tables — see
 - **No infrastructure.** The GitHub repository you already have *is* the
   database; there is nothing to deploy, back up or pay for.
 - **History for free.** Every write is a commit, so you get diffs, blame,
-  `history()`, `restore()` and `revert()` without extra bookkeeping.
+  `history()`, `restore()` and `revert()` without extra bookkeeping, plus
+  `diff()`, `merge()` and `as_of()` on the data itself.
 - **Familiar document API.** `insert`/`get`/`update`/`upsert`/`delete`, paging,
   batches, optional secondary indexes, and a mirrored `async` client.
 - **Reads without a token.** `read_only=True` serves public data straight from
@@ -53,24 +54,30 @@ the page opens GitDb Server on a demo server with sample tables — see
 - [Concurrency semantics](#concurrency-semantics)
 - [Snapshots and pinned reads](#snapshots-and-pinned-reads)
 - [Indexes and manifests](#indexes-and-manifests)
+- [Schemas](#schemas)
+- [Queries and search](#queries-and-search)
+- [Diff, merge and time travel](#diff-merge-and-time-travel)
+- [Change feed](#change-feed)
 - [Caching](#caching)
 - [Rate limits](#rate-limits)
-- [Excel export and database import](#excel-export-and-database-import)
+- [Export and import](#export-and-import)
 - [Maintenance operations](#maintenance-operations)
 - [Limitations](#limitations)
 - [Development](#development)
+- [Releasing](#releasing)
 - [Project links](#project-links)
 - [License](#license)
 
 ## Install
 
-`gitdb-py` is not published on PyPI yet, so install it from this repository:
-
 ```bash
-pip install "git+https://github.com/charles2ke/GitDb.git"
+pip install gitdb-py
+pip install "gitdb-py[async]"  # with the asyncio client
 ```
 
-With the asyncio client:
+These work once the first release is on
+[PyPI](https://pypi.org/project/gitdb-py/). Until then, or to get unreleased
+changes, install from this repository:
 
 ```bash
 pip install "gitdb-py[async] @ git+https://github.com/charles2ke/GitDb.git"
@@ -137,17 +144,18 @@ async, and a small web service), see the [examples guide](examples/README.md).
 ## GitDb Server
 
 **GitDb Server** puts a browser UI in front of a GitDb repository: sign in with
-a repository and token, browse the collections ("tables") it contains, and
-query them. It is published to GitHub Pages at
+a repository and token, browse the collections ("tables") it contains, query
+them, and create, edit and delete documents. It is published to GitHub Pages at
 **<https://charles2ke.github.io/GitDB/>** and there is nothing to install: the
 page is static and talks to the GitHub REST API from your browser. The token is
 kept in memory for the tab only — it is never stored and never sent anywhere but
-`api.github.com` — and a token is only needed for private repositories.
+`api.github.com` — and a token is only needed for private repositories and for
+editing.
 
 The published page opens as a demo: the UI is connected to a demo server that
 runs inside the page and serves a sample repository (users, products, feature
-flags and blog posts, with secondary indexes), so you can browse and query
-without a repository or token. **Exit demo** — or
+flags and blog posts, with secondary indexes), so you can browse, query and edit
+without a repository or token; edits last until the page is reloaded. **Exit demo** — or
 <https://charles2ke.github.io/GitDB/#sign-in> — opens the sign-in form for your
 own repository. The source lives in [`site/`](site/); see
 [`site/README.md`](site/README.md) for how it is deployed.
@@ -161,8 +169,8 @@ uvicorn examples.server.main:app --reload
 ```
 
 Then open <http://127.0.0.1:8000> and sign in with the repository (`owner/name`),
-a GitHub token with **Contents: Read** permission, the branch to read (`main` by
-default) and the data root holding the collections (`data` by default).
+a GitHub token with **Contents: Read** permission (**Read and write** to edit),
+the branch to use (`main` by default) and the data root holding the collections (`data` by default).
 
 ![GitDb Server sign-in form](https://raw.githubusercontent.com/charles2ke/GitDb/main/docs/images/server-sign-in.png)
 
@@ -180,6 +188,11 @@ scan cannot be started twice, and an empty result says so instead of leaving a
 blank table.
 
 ![GitDb Server filtering a collection by field value](https://raw.githubusercontent.com/charles2ke/GitDb/main/docs/images/server-query.png)
+
+**New document**, **Edit** and **Delete** open a dialog with the document as JSON
+and a commit message. Each save is one commit that also updates the index and
+manifest files. If somebody else changed the document since you opened it, the
+save is refused instead of overwriting their version.
 
 The repository, branch and data root are remembered in the browser's
 `localStorage` and prefilled on the next visit; **the token never is**. After
@@ -200,9 +213,9 @@ The token is exchanged for an opaque, `HttpOnly` session cookie and only ever
 lives in the server process memory: sessions are per process and are dropped on
 sign-out or restart. Run it locally next to the browser that uses it rather than
 exposing it to a network. Besides the UI it exposes `POST /api/login`,
-`GET /api/collections`, `POST /api/query` and `POST /api/logout`; see the
-[server README](examples/server/README.md) for the payloads. The hosted build has
-no backend and therefore no HTTP API: it performs the same reads directly against
+`GET /api/collections`, `POST /api/query`, `POST /api/logout` and endpoints for
+editing; see the [server README](examples/server/README.md) for the payloads. The
+hosted build has no backend and therefore no HTTP API: it works directly against
 the GitHub REST API.
 
 ## Storage layout
@@ -268,6 +281,7 @@ rejected.
 | `concurrency` | `1` | Bounded thread pool used by `all()`, `find()` and `count()` |
 | `indexes` | `None` | `{"users": ["email"]}` — [secondary indexes](#indexes-and-manifests) |
 | `manifests` | `None` | `["users"]` or `{"users": ["name"]}` — per-collection manifests |
+| `schemas` | `None` | `{"users": {...}}` — [schemas](#schemas) checked before every write |
 | `use_graphql` | `False` | Fetch documents in bulk through the GraphQL API |
 | `graphql_batch_size` | `50` | Aliased lookups per GraphQL request |
 | `contents_max_bytes` | `900_000` | Above this, writes/reads route through the Git Data blob API |
@@ -283,9 +297,13 @@ Methods:
 - `db.collections()` → sorted collection names stored under `root`
 - `db.batch(message=...)` → `Batch` (context manager)
 - `db.writer(max_operations=100, max_seconds=5.0)` → `Writer` coalescing writes
-- `db.transaction(message=...)` → `Transaction` over a temporary work branch
+- `db.transaction(message=..., merge=False)` → `Transaction` over a temporary work branch
 - `db.at(commit_sha)` / `db.snapshot()` → read-only view pinned to a commit
+- `db.as_of(when)` → read-only view at a time or a revision such as `main~3`
 - `db.on_branch(branch)` → view of another branch
+- `db.diff(base, head="HEAD", collections=None)` → `Diff` between two revisions
+- `db.merge(source, message=None, resolve=None, dry_run=False)` → merge a branch into this one
+- `db.watch(since=None, collections=None, interval=10, timeout=None)` → iterator of `Diff`
 - `db.resolve_ref(refresh=False)` → commit sha the client currently reads from
 - `db.history(collection, id, limit=30)` → commit history for one document
 - `db.revert(commit_sha, message=None)` → forward commit undoing another commit
@@ -313,6 +331,10 @@ Methods:
 | `find_by(field, value, limit=None)` | Index-backed lookup (1–2 requests when indexed) |
 | `find_range(field, gt=None, gte=None, lt=None, lte=None, limit=None)` | Documents whose value lies in a range, ordered by value (index-backed when indexed) |
 | `find_prefix(field, prefix, limit=None)` | Documents whose string value starts with `prefix`, ordered by value (index-backed when indexed) |
+| `query()` | Build a [query](#queries-and-search) with sorting, projection and aggregation |
+| `search(text, fields=None, limit=None)` | Documents containing every word of `text`, best match first |
+| `diff(base, head="HEAD")` | What changed in this collection between two revisions |
+| `watch(since=None, interval=10, timeout=None)` | [Change feed](#change-feed) for this collection |
 | `page(limit=100, after=None)` | One `Page(documents, cursor)`; `cursor is None` at the end |
 | `pages(size=100)` | Iterator over pages |
 | `count()` / `len(collection)` | Number of documents |
@@ -320,6 +342,8 @@ Methods:
 | `restore(id, commit_sha)` | Restore an earlier version as a new commit |
 | `reindex()` | Rebuild this collection's index/manifest files |
 | `export_excel(destination, columns=None, limit=None, sheet_name=None)` | Write the collection to an `.xlsx` workbook |
+| `export_csv(destination, columns=None, limit=None)` | Write the collection to a CSV file (sync client only) |
+| `export_json(destination, limit=None)` | Write the collection to a JSON array (sync client only) |
 | `import_records(records, id_field="_id", chunk_size=100, dry_run=False)` | Import mappings from another database, one commit per chunk |
 
 `insert`, `get`, `update`, `replace`, `upsert` and `delete` accept extra
@@ -330,7 +354,7 @@ keyword arguments: `expected_rev=` for explicit compare-and-set on
 
 | Method | Description |
 | --- | --- |
-| `put(collection, id, document)` | Queue a create-or-replace |
+| `put(collection, id, document, base=None)` | Queue a create-or-replace; `base` [merges](#diff-merge-and-time-travel) concurrent edits |
 | `insert(collection, document)` | Queue a document with a generated id, returns the id |
 | `delete(collection, id)` | Queue a deletion |
 | `expect(collection, id, rev=..., sha=...)` | Require a document version before committing |
@@ -399,9 +423,10 @@ while a flush is in flight waits for it and lands in the next commit.
 GitDbError
 ├── NotFoundError    document/path missing (404)
 ├── ConflictError    blob sha mismatch or duplicate insert (409/422)
+│   └── MergeConflictError  same field changed on both sides; see .conflicts
 ├── RateLimitError   rate limit exhausted after retries (403/429)
 ├── AuthError        bad credentials, missing scope, or write in read-only mode (401/403)
-└── ValidationError  invalid id, collection name, repo or request body (422)
+└── ValidationError  invalid id, collection name, repo, request body (422) or schema violation
 ```
 
 ## Concurrency semantics
@@ -478,6 +503,152 @@ Both are opt-in per collection because they cause write amplification: every
 write to an indexed collection also rewrites the index. Use `reindex()` to
 rebuild them after direct pushes or configuration changes.
 
+## Schemas
+
+```python
+from gitdb import GitDb, ValidationError
+
+db = GitDb(
+    repo="owner/name",
+    token=token,
+    schemas={
+        "users": {
+            "type": "object",
+            "required": ["name", "email"],
+            "properties": {
+                "name": {"type": "string", "minLength": 1},
+                "email": {"type": "string", "pattern": "@"},
+                "age": {"type": "integer", "minimum": 0},
+            },
+            "additionalProperties": False,
+        }
+    },
+)
+db.collection("users").insert({"name": "Ada"})  # ValidationError: email is required
+```
+
+A document that violates its schema raises `ValidationError` before anything is
+uploaded, so one bad document in a batch leaves the whole batch unwritten. The
+error lists every violation.
+
+Schemas use a subset of JSON Schema: `type`, `required`, `properties`,
+`additionalProperties`, `enum`, `const`, `minimum`, `maximum`,
+`exclusiveMinimum`, `exclusiveMaximum`, `minLength`, `maxLength`, `pattern`,
+`items`, `minItems`, `maxItems` and `uniqueItems`. Any other constraint is
+rejected when the client is created rather than silently ignored. `_id`, `_rev`
+and the timestamps are managed by GitDb and are not validated.
+
+Schemas are settings of the client, not of the repository: a client created
+without them, a direct push or the hosted GitDb Server page is not held to them.
+
+## Queries and search
+
+```python
+users = db.collection("users")
+
+rows = (
+    users.query()
+    .where("team", "==", "flight")
+    .where("age", ">=", 18)
+    .order_by("age", descending=True)
+    .select("name", "age")
+    .limit(10)
+    .all()
+)
+
+users.query().group_by("team").order_by("n", descending=True).aggregate(
+    n="count", oldest=("max", "age")
+)  # -> [{"team": "flight", "n": 3, "oldest": 61}, ...]
+
+users.search("grace hopper", fields=["name", "bio"], limit=5)
+```
+
+| Method | Description |
+| --- | --- |
+| `where(field, op, value)` / `where(predicate)` | Keep matching documents; repeated calls are combined with "and". Operators: `==`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `prefix`, `contains` |
+| `order_by(field, descending=False)` | Sort; later calls break ties, then the id. Missing values come last |
+| `limit(n)` / `offset(n)` | Page through the rows |
+| `select(*fields)` | Return only these fields, plus `_id` |
+| `all()` / `first()` / `count()` | Run the query |
+| `group_by(*fields)` / `aggregate(name=("sum", field))` | One row per group with `count`, `sum`, `avg`, `min` or `max` |
+
+Queries address top-level fields and run in the client. An index narrows down
+which documents are fetched, and a manifest that projects every field a query
+uses answers it without reading any document; otherwise the collection is
+scanned. The result is the same either way.
+
+`search()` returns the documents containing every word of the text, ignoring
+case, with the most frequent matches first. There is no text index: it reads the
+whole collection unless a manifest projects every one of `fields`.
+
+## Diff, merge and time travel
+
+```python
+diff = db.diff("main~5", "main", collections=["users"])
+for change in diff.changes:
+    print(change.kind, change.collection, change.id)  # "added", "removed" or "changed"
+    for field in change.fields:
+        print(field.path, field.before, field.after)
+
+db.as_of("2026-12-01").collection("users").get("ada")  # last commit up to that time
+db.as_of("main~3")  # or a branch, tag, sha, or "HEAD~N"
+```
+
+A string starting with `YYYY-MM-DD` is a time (UTC unless it carries an offset);
+anything else is a revision. The view `as_of()` returns is read-only.
+
+`merge()` brings another branch into this one, for the review-then-merge
+workflow:
+
+```python
+from gitdb import MergeConflictError
+
+try:
+    result = db.merge("proposal", message="Merge the proposal")
+except MergeConflictError as error:
+    for clash in error.conflicts:
+        print(clash.collection, clash.id, clash.field, clash.base, clash.ours, clash.theirs)
+```
+
+Edits to different fields of the same document are combined, nested objects
+included; lists count as one value. If both sides changed the same field to
+different values, `MergeConflictError` reports the base, ours and theirs values
+and **nothing is written**. Pass `resolve="ours"`, `resolve="theirs"` or a
+function that returns the value to keep to settle clashes, and `dry_run=True` to
+only see what would happen. Index and manifest files are recomputed for the
+merged data, for the indexes and manifests found in the repository.
+
+The same merge is available for concurrent writes:
+
+```python
+original = users.get("ada")
+with db.batch() as b:  # keeps edits others made to other fields meanwhile
+    b.put("users", "ada", {**original, "team": "ground"}, base=original)
+
+with db.transaction(merge=True) as tx:  # merges if the branch moved meanwhile
+    tx.collection("users").update("ada", {"team": "ground"})
+```
+
+If a merging transaction hits a conflict, its work branch is kept so the staged
+commits are not lost.
+
+## Change feed
+
+```python
+for diff in db.watch(collections=["users"], since=last_seen, interval=30):
+    for change in diff.changes:
+        cache.pop((change.collection, change.id), None)
+    last_seen = diff.head  # store it to resume after a restart
+```
+
+`watch()` polls the branch head and yields a `Diff` when it has moved. Commits
+made between two polls arrive as one diff, and no change is delivered twice
+within a feed. Polls are conditional requests, which GitHub does not charge when
+nothing changed, and they follow the same pacing as every other request.
+`timeout=` ends the feed after that many seconds, and `timeout=0` polls once,
+which suits a cron job or a webhook handler. GitDb does not receive webhooks
+itself.
+
 ## Caching
 
 GitDb caches the decoded body of every path it reads, together with whatever
@@ -544,7 +715,7 @@ To keep request counts low:
   again shortly before expiry. Minting is left to you, so GitDb needs no JWT
   dependency.
 
-## Excel export and database import
+## Export and import
 
 Both directions are built on the standard library, so nothing extra is
 installed. `export_excel` writes a real `.xlsx` workbook (one worksheet per
@@ -588,6 +759,25 @@ import costs one commit per chunk rather than one per document, and
 | `from_records(records)` | Normalise any iterable of mappings |
 | `write_xlsx(destination, documents, columns=None)` | Write documents to a one-sheet workbook |
 
+CSV and JSON work in both directions. CSV has no types, so give `convert`
+functions for the columns that are not text:
+
+```python
+import json
+from gitdb import from_csv, from_json
+
+users.export_csv("users.csv")
+users.export_json("users.json")
+
+users.import_records(from_csv("users.csv", convert={"age": int, "tags": json.loads}))
+users.import_records(from_json("users.json"))  # a JSON array or JSON Lines
+```
+
+In a CSV file, values that are not strings are written as JSON text, and empty
+cells are left out on import. Text is exported unchanged, so a value starting
+with `=` can run as a formula when the file is opened in a spreadsheet: check
+exports of data you do not trust.
+
 ## Maintenance operations
 
 - `db.reindex(collection)` rebuilds index and manifest files after direct pushes.
@@ -618,12 +808,11 @@ mitigated but not removed:
   so concurrent writers to the same branch contend. `db.writer()` coalescing and
   `batch_retries` absorb bursts; genuine write scaling means sharding across
   branches or repositories and merging.
-- **Queries run client-side.** GitDb is not a query engine: `find()` still
-  evaluates a Python predicate over the documents. Secondary indexes make
-  equality, range and prefix lookups cheap (`find_by`, `find_range`,
-  `find_prefix`) and manifests make listing cheap, but there are no joins,
-  aggregations or sorting beyond id order (value order for range and prefix
-  lookups).
+- **Queries run client-side.** GitDb is not a query engine: `find()` evaluates a
+  Python predicate over the documents, and `query()` sorts and aggregates in
+  memory. Secondary indexes make equality, range and prefix lookups cheap and
+  manifests can answer whole queries, but anything they do not cover reads the
+  whole collection, `search()` has no text index, and there are no joins.
 
 ## Development
 
@@ -636,6 +825,19 @@ pytest -q
 
 Tests mock every HTTP call with `responses` (and `respx` for the async client);
 the suite never touches the network.
+
+## Releasing
+
+Publishing a GitHub release runs
+[`publish.yml`](.github/workflows/publish.yml), which tests and builds the
+package and uploads it to PyPI. It uses
+[trusted publishing](https://docs.pypi.org/trusted-publishers/), which needs
+setting up once: on PyPI, add a (pending) publisher for project `gitdb-py` with
+owner `charles2ke`, repository `GitDB`, workflow `publish.yml` and environment
+`pypi`.
+
+For each release, update `version` in `pyproject.toml` and `CHANGELOG.md`, then
+publish a release tagged `v<version>`. The workflow stops if the two differ.
 
 ## Project links
 
