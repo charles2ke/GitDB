@@ -8,8 +8,9 @@ from types import TracebackType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .documents import Document, with_metadata
-from .errors import ConflictError, GitDbError, ValidationError
+from .errors import ConflictError, GitDbError, MergeConflictError, ValidationError
 from .ids import new_id, validate_id
+from .versioning import drive, rebase_document
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .client import Collection, GitDb
@@ -50,6 +51,7 @@ class Batch:
         self._puts: dict[str, _Operation] = {}
         self._deletes: dict[str, _Operation] = {}
         self._expects: dict[str, _Expectation] = {}
+        self._bases: dict[str, tuple[Document, Document]] = {}
         self.committed_sha: str | None = None
 
     # ------------------------------------------------------------ queue items
@@ -62,10 +64,25 @@ class Batch:
         expected_sha: str | None = None,
         expected_rev: int | None = None,
         absent: bool = False,
+        base: Mapping[str, Any] | None = None,
     ) -> str:
-        """Queue a create-or-replace for ``collection/doc_id``."""
+        """Queue a create-or-replace for ``collection/doc_id``.
+
+        Pass the document as you originally read it as ``base`` to merge your
+        edit with concurrent ones field by field when the batch commits, instead
+        of overwriting them. Clashing edits of the same field raise
+        :class:`~gitdb.errors.MergeConflictError`.
+        """
         validate_id(doc_id)
         path = self.db.document_path(collection, doc_id)
+        if base is not None and (expected_sha is not None or expected_rev is not None or absent):
+            raise ValidationError("base cannot be combined with another precondition")
+        # Checked right away so a bad document never blocks the ones queued with it.
+        self.db._validate(path, document)
+        self._bases.pop(path, None)
+        if base is not None:
+            self._bases[path] = (dict(base), dict(document))
+            self._expects.pop(path, None)
         self._puts[path] = _Operation(collection, doc_id, with_metadata(doc_id, document, document))
         self._deletes.pop(path, None)
         self._record(path, collection, doc_id, expected_sha, expected_rev, absent)
@@ -86,6 +103,7 @@ class Batch:
         """Queue the removal of ``collection/doc_id``."""
         path = self.db.document_path(collection, doc_id)
         self._puts.pop(path, None)
+        self._bases.pop(path, None)
         self._deletes[path] = _Operation(collection, doc_id, None)
         self._record(path, collection, doc_id, expected_sha, expected_rev, False)
 
@@ -147,7 +165,28 @@ class Batch:
         if not self._puts and not self._deletes:
             return None
         self.db._assert_writable()
+        attempts = self.db.batch_retries if self._bases else 0
+        for attempt in range(attempts + 1):
+            self._rebase()
+            try:
+                return self._commit_once()
+            except MergeConflictError:
+                raise
+            except ConflictError:
+                # A merged document changed again after it was read: merge once more.
+                if attempt >= attempts:
+                    raise
+        raise AssertionError("unreachable")  # pragma: no cover
 
+    def _rebase(self) -> None:
+        """Merge every write queued with a ``base`` into what is stored now."""
+        for path, (base, document) in self._bases.items():
+            merged, sha = drive(rebase_document(self.db, path, base, document))
+            operation = self._puts[path]
+            self._puts[path] = operation._replace(document=merged)
+            self._record(path, operation.collection, operation.doc_id, sha, None, False)
+
+    def _commit_once(self) -> str:
         puts: dict[str, Mapping[str, Any]] = {}
         changes: dict[str, dict[str, Mapping[str, Any] | None]] = {}
         for path, operation in self._puts.items():
@@ -170,6 +209,7 @@ class Batch:
         self._puts.clear()
         self._deletes.clear()
         self._expects.clear()
+        self._bases.clear()
         self.committed_sha = result.sha
         return result.sha
 
@@ -178,6 +218,7 @@ class Batch:
         self._puts.clear()
         self._deletes.clear()
         self._expects.clear()
+        self._bases.clear()
 
     def __enter__(self) -> Batch:
         return self
@@ -279,9 +320,15 @@ class Transaction:
     """
 
     def __init__(
-        self, db: GitDb, message: str = "gitdb transaction", *, branch: str | None = None
+        self,
+        db: GitDb,
+        message: str = "gitdb transaction",
+        *,
+        branch: str | None = None,
+        merge: bool = False,
     ) -> None:
         self.db = db
+        self.merge = merge
         self.message = message
         self.target = db.branch
         self.branch = branch or f"gitdb-tx-{new_id().lower()}"
@@ -335,7 +382,10 @@ class Transaction:
         self._delete_branch()
 
     def commit(self) -> str | None:
-        """Fast-forward the target branch to the work branch head."""
+        """Move the target branch to the work branch head.
+
+        That is a fast-forward unless the target moved and ``merge`` is set.
+        """
         if not self._open:
             raise ValidationError("transaction is not open")
         self._open = False
@@ -351,6 +401,11 @@ class Transaction:
                 json={"sha": head, "force": False},
             )
         except ConflictError as exc:
+            if self.merge:
+                # A merge conflict propagates and leaves the work branch in place.
+                head = self.head_sha = self.db.merge(self.branch, message=self.message).sha
+                self._delete_branch()
+                return head
             # Keep the work branch so the staged commits can be merged by hand.
             raise ConflictError(
                 f"{exc.message} - transaction kept on branch {self.branch!r}",

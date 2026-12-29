@@ -409,6 +409,7 @@ async def test_batch_put_increments_supplied_revision(db: AsyncGitDb) -> None:
 
 @respx.mock
 async def test_batch_preconditions_block_stale_writes(db: AsyncGitDb) -> None:
+    register_commit_endpoints(respx)
     respx.get(f"{CONTENTS}/{ADA}").mock(
         return_value=json_response(contents_payload(ADA, {"_id": "ada"}, sha="fresh"))
     )

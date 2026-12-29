@@ -9,18 +9,30 @@ from .batch import Batch, Transaction, Writer
 from .cache import Cache, CacheEntry, MemoryCache, NullCache
 from .client import Collection, GitDb, Page, TreeEntry
 from .derived import CollectionConfig
+from .diff import (
+    MISSING,
+    Diff,
+    DocumentChange,
+    FieldChange,
+    MergeConflict,
+    MergeResult,
+)
 from .errors import (
     AuthError,
     ConflictError,
     GitDbError,
+    MergeConflictError,
     NotFoundError,
     RateLimitError,
     ValidationError,
 )
 from .excel import write_workbook, write_xlsx
+from .formats import from_csv, from_json, write_csv, write_json
 from .http import DEFAULT_API_URL, DEFAULT_RAW_URL, GitHubClient
 from .ids import new_id, new_uuid, validate_id
+from .query import AsyncQuery, Query
 from .ratelimit import RateLimit
+from .schema import Schema
 from .sources import (
     from_dbapi,
     from_mongo,
@@ -49,6 +61,15 @@ __all__ = [
     "Page",
     "TreeEntry",
     "CollectionConfig",
+    "Schema",
+    "Query",
+    "AsyncQuery",
+    "MISSING",
+    "Diff",
+    "DocumentChange",
+    "FieldChange",
+    "MergeConflict",
+    "MergeResult",
     "GitHubClient",
     "Cache",
     "CacheEntry",
@@ -59,11 +80,16 @@ __all__ = [
     "GitDbError",
     "NotFoundError",
     "ConflictError",
+    "MergeConflictError",
     "RateLimitError",
     "AuthError",
     "ValidationError",
     "write_xlsx",
     "write_workbook",
+    "write_csv",
+    "write_json",
+    "from_csv",
+    "from_json",
     "from_dbapi",
     "from_sql",
     "from_mongo",

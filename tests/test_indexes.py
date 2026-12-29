@@ -232,6 +232,7 @@ def test_indexed_insert_writes_the_index_in_the_same_commit() -> None:
 @responses.activate
 def test_indexed_insert_refuses_to_overwrite() -> None:
     db = indexed_db()
+    register_commit_endpoints()
     responses.add(
         responses.GET, contents_url(INDEX_PATH), json={"message": "Not Found"}, status=404
     )

@@ -7,6 +7,7 @@ import time
 from bisect import bisect_right
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from types import TracebackType
 from typing import (
     Any,
@@ -17,6 +18,7 @@ from urllib.parse import quote
 
 import requests
 
+from . import versioning
 from .batch import Batch, Transaction, Writer
 from .cache import Cache, CacheEntry, MemoryCache, NullCache
 from .derived import (
@@ -31,6 +33,7 @@ from .derived import (
     lookup_index,
     manifest_ids,
 )
+from .diff import Diff, MergeResult, Resolver
 from .documents import (
     BLOB_MODE,
     Document,
@@ -42,11 +45,15 @@ from .documents import (
 )
 from .errors import AuthError, ConflictError, GitDbError, NotFoundError, ValidationError
 from .excel import Destination, document_rows, write_workbook, write_xlsx
+from .formats import write_csv, write_json
 from .http import DEFAULT_API_URL, DEFAULT_RAW_URL, GitHubClient
 from .ids import new_id, validate_id, validate_name
 from .paths import PathResolver
+from .query import Query, search
 from .ratelimit import RateLimit
+from .schema import Schema, as_schema_map
 from .sources import from_records, record_id
+from .versioning import drive
 
 __all__ = ["GitDb", "Collection", "Batch", "Writer", "Transaction", "TreeEntry", "Page"]
 
@@ -130,6 +137,10 @@ class GitDb:
         ``{"users": ["name"]}`` or ``["users"]`` — collections that keep a
         manifest of ids (plus the listed projected fields) so ``list()`` and
         ``count()`` cost a single request.
+    schemas:
+        ``{"users": {"required": ["email"], ...}}`` — a JSON Schema (see
+        :class:`~gitdb.schema.Schema` for the supported subset) per collection.
+        Every write is checked before anything is uploaded.
     use_graphql:
         Fetch documents in bulk through the GraphQL API (needs a token).
     ref:
@@ -165,6 +176,7 @@ class GitDb:
         concurrency: int = 1,
         indexes: Mapping[str, Sequence[str]] | None = None,
         manifests: Mapping[str, Sequence[str]] | Iterable[str] | None = None,
+        schemas: Mapping[str, Mapping[str, Any] | Schema] | None = None,
         use_graphql: bool = False,
         graphql_batch_size: int = GRAPHQL_BATCH_SIZE,
         contents_max_bytes: int = CONTENTS_MAX_BYTES,
@@ -196,6 +208,7 @@ class GitDb:
         self.contents_max_bytes = max(1, int(contents_max_bytes))
         self.indexes = _as_config_map(indexes)
         self.manifests = _as_config_map(manifests)
+        self.schemas = as_schema_map(schemas)
         self.client = GitHubClient(
             token,
             api_url=api_url,
@@ -559,6 +572,12 @@ class GitDb:
             body["author"] = self.author
         return body
 
+    def _validate(self, path: str, document: Mapping[str, Any]) -> None:
+        """Raise :class:`ValidationError` when a document violates its schema."""
+        where = self.paths.locate(path) if self.schemas else None
+        if where is not None and where[0] in self.schemas:
+            self.schemas[where[0]].validate(document, "/".join(where))
+
     def _write(
         self,
         path: str,
@@ -569,6 +588,7 @@ class GitDb:
     ) -> str:
         """Write one document and return its new blob sha."""
         self._assert_writable()
+        self._validate(path, document)
         payload = dump_document(document)
         if len(payload) > self.contents_max_bytes:
             # The Contents API rejects large files; the Git Data API does not.
@@ -614,9 +634,14 @@ class GitDb:
         the tree is rebuilt on the new head and retried up to ``retries`` times.
         """
         self._assert_writable()
+        for path, document in puts.items():
+            self._validate(path, document)
+        base_commit: str | None = None
         if verify is not None:
             # Check preconditions before uploading anything so a doomed commit
-            # fails without leaving orphan blobs behind.
+            # fails without leaving orphan blobs behind. The head is read first:
+            # if it moves after the check, the ref update fails and we check again.
+            base_commit = self.resolve_ref(refresh=True)
             verify()
         # Blobs are content addressed, so they survive a rebuild and are uploaded once.
         blobs = {path: self._create_blob(document) for path, document in puts.items()}
@@ -630,10 +655,11 @@ class GitDb:
         attempts = (self.batch_retries if retries is None else max(0, int(retries))) + 1
         last_error: ConflictError | None = None
         for attempt in range(attempts):
-            if verify is not None and attempt:
-                # Re-check against the head this attempt is about to build on.
-                verify()
-            base_commit = self.resolve_ref(refresh=True)
+            if verify is None or attempt:
+                base_commit = self.resolve_ref(refresh=True)
+                if verify is not None:
+                    # Re-check against the head this attempt is about to build on.
+                    verify()
             base_tree = self.client.get_json(f"/repos/{self.repo}/git/commits/{base_commit}")[
                 "tree"
             ]["sha"]
@@ -888,6 +914,93 @@ class GitDb:
         result = self._commit(puts, deletes, message=message or f"revert {commit_sha[:7]}")
         return result.sha
 
+    # ------------------------------------------------------------ versioning
+    def _read_blobs(self, blobs: Mapping[str, str]) -> dict[str, Document]:
+        """Fetch ``path -> blob sha`` and return ``path -> document``."""
+        found = self._map(lambda item: self._read_blob(item[1], item[0]), [*blobs.items()])
+        return dict(zip(blobs, found, strict=True))
+
+    def _sleep(self, seconds: float) -> None:
+        time.sleep(seconds)
+
+    def as_of(self, when: datetime | str) -> GitDb:
+        """Return a read-only view of the data as it was at ``when``.
+
+        ``when`` is a ``datetime`` or ISO 8601 string (UTC unless it carries an
+        offset), giving the last commit made at or before that moment, or a
+        revision: a branch, tag or commit sha, ``HEAD`` for this branch, each
+        optionally followed by ``~N`` to go back ``N`` commits.
+        """
+        view: GitDb = drive(versioning.as_of(self, when))
+        return view
+
+    def diff(
+        self,
+        base: str,
+        head: str = "HEAD",
+        *,
+        collections: Iterable[str] | None = None,
+    ) -> Diff:
+        """Return the documents added, removed and changed between two revisions.
+
+        Revisions are written as in :meth:`as_of`. Only documents that differ
+        are read, so the cost follows the size of the change.
+        """
+        return drive(versioning.diff(self, base, head, collections))
+
+    def merge(
+        self,
+        source: str,
+        *,
+        message: str | None = None,
+        resolve: Resolver | None = None,
+        dry_run: bool = False,
+    ) -> MergeResult:
+        """Merge the revision ``source`` (usually a branch) into this branch.
+
+        Documents changed on both sides are merged field by field. If the same
+        field changed differently, :class:`~gitdb.errors.MergeConflictError`
+        lists the base, ours and theirs values and nothing is written, unless
+        ``resolve`` settles it: ``"ours"``, ``"theirs"`` or a function receiving
+        the :class:`~gitdb.diff.MergeConflict` and returning the value to keep.
+        Index and manifest files are recomputed. ``dry_run=True`` only reports.
+        """
+        return drive(
+            versioning.merge(self, source, message=message, resolve=resolve, dry_run=dry_run)
+        )
+
+    def watch(
+        self,
+        *,
+        since: str | None = None,
+        collections: Iterable[str] | None = None,
+        interval: float = 10.0,
+        timeout: float | None = None,
+    ) -> Iterator[Diff]:
+        """Yield a :class:`~gitdb.diff.Diff` whenever the branch head has moved.
+
+        The branch is polled every ``interval`` seconds with a conditional
+        request. Commits made between two polls arrive as one diff, and no
+        change is delivered twice. Reporting starts at ``since``, or now. To
+        resume after a restart, pass the ``head`` of the last diff handled.
+        ``timeout`` ends the feed after that many seconds; ``0`` polls once.
+        """
+        watcher = versioning.Watcher(
+            self, since=since, collections=collections, interval=interval, timeout=timeout
+        )
+        drive(watcher.start())
+        return self._watch(watcher)
+
+    def _watch(self, watcher: versioning.Watcher) -> Iterator[Diff]:
+        while True:
+            found = drive(watcher.poll())
+            if found is not None:
+                yield found
+            delay = watcher.pause()
+            if delay is None:
+                return
+            self._sleep(delay)
+
     # ------------------------------------------------------- batching helpers
     def batch(self, message: str = "gitdb batch") -> Batch:
         """Return a :class:`Batch` writing every queued change in one commit."""
@@ -910,10 +1023,15 @@ class GitDb:
         message: str = "gitdb transaction",
         *,
         branch: str | None = None,
+        merge: bool = False,
     ) -> Transaction:
-        """Return a :class:`Transaction` staging several commits on a work branch."""
+        """Return a :class:`Transaction` staging several commits on a work branch.
+
+        ``merge=True`` merges the work branch when the target moved meanwhile,
+        instead of failing; see :meth:`merge` for how conflicts are reported.
+        """
         self._assert_writable()
-        return Transaction(self, message, branch=branch)
+        return Transaction(self, message, branch=branch, merge=merge)
 
     # ------------------------------------------------------------ maintenance
     def export_excel(
@@ -1417,6 +1535,48 @@ class Collection:
         """Rebuild this collection's indexes and manifest from the documents."""
         return self.db.reindex(self.name, message=message)
 
+    # ------------------------------------------------------------ versioning
+    def diff(self, base: str, head: str = "HEAD") -> Diff:
+        """Return what changed in this collection, see :meth:`GitDb.diff`."""
+        return self.db.diff(base, head, collections=[self.name])
+
+    def watch(
+        self,
+        *,
+        since: str | None = None,
+        interval: float = 10.0,
+        timeout: float | None = None,
+    ) -> Iterator[Diff]:
+        """Yield the changes made to this collection, see :meth:`GitDb.watch`."""
+        return self.db.watch(
+            since=since, collections=[self.name], interval=interval, timeout=timeout
+        )
+
+    # --------------------------------------------------------------- querying
+    def query(self) -> Query:
+        """Start a query: filter, sort, project and aggregate the documents.
+
+        Conditions on indexed fields only read the documents the index nominates,
+        and a manifest that projects every field involved answers on its own.
+        Anything else is a client-side scan.
+        """
+        return Query(self)
+
+    def search(
+        self,
+        text: str,
+        *,
+        fields: Iterable[str] | None = None,
+        limit: int | None = None,
+    ) -> builtins.list[Document]:
+        """Return the documents containing every word of ``text``, best match first.
+
+        Words match whole and regardless of case, in any field or only in
+        ``fields``; documents rank by how often the words occur. This reads the
+        whole collection unless a manifest projects every one of ``fields``.
+        """
+        return drive(search(self, text, fields, limit))
+
     # ---------------------------------------------------------- import/export
     def export_excel(
         self,
@@ -1440,6 +1600,35 @@ class Collection:
             columns=columns,
             sheet_name=sheet_name or self.name,
         )
+
+    def export_csv(
+        self,
+        destination: Destination,
+        *,
+        columns: Sequence[str] | None = None,
+        limit: int | None = None,
+        after: str | None = None,
+    ) -> builtins.list[str]:
+        """Write this collection as CSV and return its columns.
+
+        ``destination`` is a path or a binary file object. Values that are not
+        strings are written as JSON. Read it back with :func:`gitdb.from_csv`.
+        """
+        return write_csv(destination, list(self.all(limit=limit, after=after)), columns=columns)
+
+    def export_json(
+        self,
+        destination: Destination,
+        *,
+        limit: int | None = None,
+        after: str | None = None,
+    ) -> int:
+        """Write this collection as a JSON array and return the number of documents.
+
+        ``destination`` is a path or a binary file object. Read it back with
+        :func:`gitdb.from_json`.
+        """
+        return write_json(destination, list(self.all(limit=limit, after=after)))
 
     def import_records(
         self,
@@ -1484,6 +1673,9 @@ class Collection:
             if doc_id is not None:
                 validate_id(doc_id)
         if dry_run:
+            if schema := self.db.schemas.get(self.name):
+                for document in documents:
+                    schema.validate(document, f"{self.name} record")
             return len(documents)
         commit_message = message or f"import {len(documents)} records into {self.name}"
         with self.db.batch(message=commit_message) as batch:

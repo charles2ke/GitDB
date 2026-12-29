@@ -211,6 +211,7 @@ def test_batch_gives_up_after_batch_retries() -> None:
 
 @responses.activate
 def test_batch_precondition_blocks_a_stale_write(db: GitDb) -> None:
+    register_commit_endpoints()
     responses.add(
         responses.GET,
         contents_url("data/users/ada.json"),
@@ -226,6 +227,7 @@ def test_batch_precondition_blocks_a_stale_write(db: GitDb) -> None:
 
 @responses.activate
 def test_batch_precondition_on_revision(db: GitDb) -> None:
+    register_commit_endpoints()
     responses.add(
         responses.GET,
         contents_url("data/users/ada.json"),

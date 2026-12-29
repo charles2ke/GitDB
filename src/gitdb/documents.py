@@ -18,13 +18,18 @@ __all__ = [
     "decode_document",
     "loads_document",
     "with_metadata",
+    "json_equal",
     "BLOB_MODE",
+    "METADATA_FIELDS",
 ]
 
 Document = dict[str, Any]
 
 #: Git file mode used for every document blob.
 BLOB_MODE = "100644"
+
+#: The fields GitDb stamps onto every document itself.
+METADATA_FIELDS = frozenset({"_id", "_rev", "_created_at", "_updated_at"})
 
 
 def utcnow() -> str:
@@ -78,3 +83,19 @@ def with_metadata(
     previous_rev = (existing or {}).get("_rev")
     merged["_rev"] = int(previous_rev) + 1 if isinstance(previous_rev, int) else 1
     return merged
+
+
+def json_equal(left: Any, right: Any) -> bool:
+    """Compare two values the way JSON does.
+
+    Unlike ``==``, a boolean never equals a number; ``1`` still equals ``1.0``.
+    """
+    if isinstance(left, bool) or isinstance(right, bool):
+        return left is right
+    if isinstance(left, Mapping) and isinstance(right, Mapping):
+        return left.keys() == right.keys() and all(
+            json_equal(value, right[key]) for key, value in left.items()
+        )
+    if isinstance(left, (list, tuple)) and isinstance(right, (list, tuple)):
+        return len(left) == len(right) and all(map(json_equal, left, right))
+    return bool(left == right)
