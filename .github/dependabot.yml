@@ -19,6 +19,23 @@ updates:
           - "minor"
           - "patch"
 
+  - package-ecosystem: "pip"
+    directories:
+      - "/examples"
+      - "/examples/server"
+      - "/examples/webapp"
+    schedule:
+      interval: "weekly"
+    versioning-strategy: "increase"
+    open-pull-requests-limit: 10
+    groups:
+      example-dependencies:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
