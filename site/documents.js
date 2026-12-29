@@ -1,0 +1,202 @@
+/*
+ * Everything GitDb Server needs to write documents exactly like the Python
+ * client does: the JSON formatting, the metadata, and the index and manifest
+ * files that must change in the same commit. Nothing in here touches the page
+ * or the network; tests/test_site_documents.py compares it with gitdb itself.
+ */
+(() => {
+  "use strict";
+
+  /** Fields GitDb maintains itself, so they are not offered for editing. */
+  const METADATA = ["_id", "_rev", "_created_at", "_updated_at"];
+
+  /** The ids and collection names GitDb accepts. */
+  const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+  function isValidName(name) {
+    return NAME.test(name) && !name.includes("..");
+  }
+
+  /** Python orders strings by code point, JavaScript by UTF-16 unit. */
+  function compare(left, right) {
+    const [a, b] = [Array.from(left), Array.from(right)];
+    for (let i = 0; i < a.length && i < b.length; i++) {
+      if (a[i] !== b[i]) return a[i].codePointAt(0) - b[i].codePointAt(0);
+    }
+    return a.length - b.length;
+  }
+
+  /** Format a number the way Python does, e.g. 1e-07 and 1e+16. */
+  function dumpNumber(value) {
+    const size = Math.abs(value);
+    if (size === 0 || (size >= 1e-4 && size < 1e16)) return String(value);
+    return value.toExponential().replace(/e([+-])(\d)$/, "e$10$2");
+  }
+
+  /**
+   * Python's json.dumps(value, sort_keys=True, ensure_ascii=False), with
+   * indent=2 when `indent` is a string. Maps are written as objects.
+   */
+  function dumps(value, indent = null) {
+    if (typeof value === "number") return dumpNumber(value);
+    if (value === null || typeof value !== "object") return JSON.stringify(value);
+    const inner = indent === null ? null : indent + "  ";
+    const [open, close] = Array.isArray(value) ? "[]" : "{}";
+    const items = Array.isArray(value)
+      ? value.map((item) => dumps(item, inner))
+      : (value instanceof Map ? [...value] : Object.entries(value))
+          .sort(([left], [right]) => compare(left, right))
+          .map(([key, item]) => `${JSON.stringify(key)}: ${dumps(item, inner)}`);
+    if (!items.length) return open + close;
+    if (indent === null) return open + items.join(", ") + close;
+    return `${open}\n${inner}${items.join(`,\n${inner}`)}\n${indent}${close}`;
+  }
+
+  /** The text of a stored file. */
+  function serialize(value) {
+    return dumps(value, "") + "\n";
+  }
+
+  /**
+   * Parse a JSON object, refusing numbers JavaScript cannot hold: writing the
+   * file back would silently change them.
+   */
+  function parse(text, name = "the document") {
+    let value;
+    try {
+      value = JSON.parse(text);
+    } catch (error) {
+      throw new Error(`${name} is not valid JSON: ${error.message}`);
+    }
+    if (value === null || typeof value !== "object" || Array.isArray(value)) {
+      throw new Error(`${name} must be a JSON object`);
+    }
+    const tokens = text.matchAll(/"[^"\\]*(?:\\.[^"\\]*)*"|-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?/g);
+    for (const [token] of tokens) {
+      if (token[0] === '"') continue;
+      const number = Number(token);
+      const exact = /[.eE]/.test(token) ? Number.isFinite(number) : Number.isSafeInteger(number);
+      if (!exact) {
+        throw new Error(`${name} holds ${token}, which a browser would round; edit it with gitdb`);
+      }
+    }
+    return value;
+  }
+
+  /** The part of a document people edit. */
+  function editable(document_) {
+    return Object.fromEntries(
+      Object.entries(document_).filter(([key]) => !METADATA.includes(key)),
+    );
+  }
+
+  /** Stamp the metadata of the next revision onto an edited document. */
+  function withMetadata(id, body, existing, now) {
+    const revision = existing?._rev;
+    return {
+      ...editable(body),
+      _id: id,
+      _rev: Number.isInteger(revision) ? revision + 1 : 1,
+      _created_at: existing?._created_at || now,
+      _updated_at: now,
+    };
+  }
+
+  /** The index key of a value: strings verbatim, everything else as JSON. */
+  function indexKey(value) {
+    return typeof value === "string" ? value : dumps(value);
+  }
+
+  function indexKeys(document_, field) {
+    if (!Object.hasOwn(document_, field)) return [];
+    const value = document_[field];
+    return Array.isArray(value) ? [...new Set(value.map(indexKey))] : [indexKey(value)];
+  }
+
+  /** Return an index file with one document changed (null deletes it). */
+  function applyIndex(index, collection, field, id, document_, now) {
+    const values = new Map(Object.entries(index.values || {}));
+    const ids = new Map(Object.entries(index.ids || {}));
+    for (const key of ids.get(id) || []) {
+      const rest = (values.get(key) || []).filter((other) => other !== id);
+      if (rest.length) values.set(key, rest);
+      else values.delete(key);
+    }
+    ids.delete(id);
+    const keys = document_ === null ? [] : indexKeys(document_, field);
+    if (keys.length) ids.set(id, keys);
+    for (const key of keys) {
+      values.set(key, [...new Set([...(values.get(key) || []), id])].sort(compare));
+    }
+    return { _index: field, collection, updated_at: now, values, ids };
+  }
+
+  /** Return a manifest file with one document changed (null deletes it). */
+  function applyManifest(manifest, collection, id, document_, now) {
+    const documents = new Map(Object.entries(manifest.documents || {}));
+    /* Manifests from before the fields were recorded: go by what the rows have. */
+    const fields = Array.isArray(manifest.fields)
+      ? manifest.fields
+      : [...new Set([...documents.values()].flatMap(Object.keys))].sort(compare);
+    const ids = new Set(manifest.ids || []);
+    ids.delete(id);
+    documents.delete(id);
+    if (document_ !== null) {
+      ids.add(id);
+      if (fields.length) {
+        const known = fields.filter((field) => Object.hasOwn(document_, field));
+        documents.set(id, Object.fromEntries(known.map((field) => [field, document_[field]])));
+      }
+    }
+    const ordered = [...ids].sort(compare);
+    return { collection, updated_at: now, count: ordered.length, fields, ids: ordered, documents };
+  }
+
+  /**
+   * Where a new document goes, given the paths of the existing ones (relative
+   * to the data root): sharding is a client setting that is not stored.
+   */
+  function newPath(paths, collection, id) {
+    const parsed = paths.map((path) => {
+      const parts = path.split("/");
+      return { path, directories: parts.slice(1, -1), id: parts.at(-1).slice(0, -5) };
+    });
+    const depth = parsed.reduce((most, item) => Math.max(most, item.directories.length), 0);
+    const names = parsed.flatMap((item) => item.directories);
+    const width = names.reduce((widest, name) => Math.max(widest, name.length), 0) || 2;
+    const longest = parsed.reduce((length, item) => Math.max(length, item.id.length), 0);
+    const place = (name, document_) => {
+      const shards = [];
+      for (let level = 0; level < depth; level++) {
+        const shard = document_.slice(level * width, (level + 1) * width);
+        if (shard) shards.push(shard);
+      }
+      return [name, ...shards, `${document_}.json`].join("/");
+    };
+    /* With only short ids, deeper levels would not show. */
+    const odd =
+      depth && longest <= depth * width
+        ? parsed[0]
+        : parsed.find((item) => place(item.path.split("/")[0], item.id) !== item.path);
+    if (odd) {
+      throw new Error(`cannot tell how this repository shards its documents (see ${odd.path})`);
+    }
+    return place(collection, id);
+  }
+
+  /** A sortable id for a new document (ULID, like the Python client). */
+  function newId(now = Date.now()) {
+    const alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    let time = "";
+    for (let rest = now, i = 0; i < 10; i++, rest = Math.floor(rest / 32)) {
+      time = alphabet[rest % 32] + time;
+    }
+    const random = crypto.getRandomValues(new Uint8Array(16));
+    return time + Array.from(random, (byte) => alphabet[byte % 32]).join("");
+  }
+
+  globalThis.GitDbDocuments = {
+    isValidName, compare, serialize, parse, editable, withMetadata,
+    indexKey, applyIndex, applyManifest, newPath, newId,
+  };
+})();

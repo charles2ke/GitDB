@@ -246,8 +246,13 @@ class FakeGitHub:
         del self.refs[branch]
         return 204, {}, b""
 
-    def _blob_get(self, sha: str, _query: Any, _headers: Any) -> Reply:
-        return (200, {}, self.blobs[sha]) if sha in self.blobs else self._missing()
+    def _blob_get(self, sha: str, _query: Any, headers: Any) -> Reply:
+        if sha not in self.blobs:
+            return self._missing()
+        if "raw" in headers.get("accept", ""):
+            return 200, {}, self.blobs[sha]
+        content = base64.b64encode(self.blobs[sha]).decode()
+        return self._json({"sha": sha, "encoding": "base64", "content": content})
 
     def _blob_create(self, payload: Any) -> Reply:
         content = payload["content"]
@@ -275,7 +280,9 @@ class FakeGitHub:
     def _tree_create(self, payload: Any) -> Reply:
         files = dict(self.trees[payload["base_tree"]]) if "base_tree" in payload else {}
         for entry in payload["tree"]:
-            if entry["sha"] is None:
+            if "content" in entry:
+                files[entry["path"]] = self._blob(entry["content"].encode())
+            elif entry["sha"] is None:
                 files.pop(entry["path"], None)
             else:
                 assert entry["sha"] in self.blobs, entry

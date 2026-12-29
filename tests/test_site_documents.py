@@ -1,0 +1,98 @@
+"""The hosted editor must store exactly what the Python client would store."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from gitdb import derived
+from gitdb.documents import dump_document
+from gitdb.paths import PathResolver
+
+NODE = shutil.which("node")
+SCRIPT = Path(__file__).parents[1] / "site" / "documents.js"
+
+pytestmark = pytest.mark.skipif(NODE is None, reason="needs Node.js")
+
+NOW = "2026-01-01T00:00:00Z"
+VALUES: list[Any] = [
+    None, True, 0, 7, -3, 0.5, 1e-7, 1.25e-5, 0.0001, 123456.789, 1e22, 1.5e300, 2**53 - 1,
+    "", "7", "z\n\t\"\\/", "é", "\U0001f600", "\uffee", "\x7f\x01",
+    [], {}, ["b", "a", "b", 1e-7], {"b": [1, {}], "a": None, "10": 1, "9": 2},
+    {"\U0001f600": 1, "\uffee": 2},
+]  # fmt: skip
+
+
+def node(expression: str, *arguments: Any) -> Any:
+    """Evaluate ``expression`` with ``D`` (documents.js) and ``A`` (the arguments)."""
+    program = (
+        f"require({json.dumps(str(SCRIPT))});const D=globalThis.GitDbDocuments;"
+        "const A=JSON.parse(require('fs').readFileSync(0,'utf8'));"
+        f"process.stdout.write(JSON.stringify({expression}));"
+    )
+    done = subprocess.run(  # noqa: S603
+        [str(NODE), "-e", program],
+        input=json.dumps(arguments),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    return json.loads(done.stdout)
+
+
+def test_documents_are_formatted_like_python() -> None:
+    documents = [{"v": value, "_id": "x"} for value in VALUES]
+    texts = [dump_document(document).decode() for document in documents]
+    assert node("A[0].map((text) => D.serialize(D.parse(text)))", texts) == texts
+
+
+@pytest.mark.parametrize("literal", ["9007199254740993", "-12345678901234567890", "1e999"])
+def test_numbers_a_browser_would_change_are_refused(literal: str) -> None:
+    attempt = "(() => { try { D.parse(A[0]); return ''; } catch (e) { return e.message; } })()"
+    assert literal in node(attempt, f'{{"text": "9007199254740993 \\" 1", "n": [{literal}]}}')
+    assert node(attempt, '{"text": "9007199254740993 \\\\", "n": 1.5}') == ""
+
+
+def test_indexes_and_manifests_match_the_python_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(derived, "utcnow", lambda: NOW)
+    documents = {f"d{number}": {"v": value} for number, value in enumerate(VALUES)}
+    documents["missing"] = {}
+    documents["constructor"] = {"v": "constructor"}
+    index = derived.empty_index("things", "v")
+    manifest = derived.apply_manifest({}, "things", {}, ["v", "w"])
+    steps: list[tuple[str, Any]] = [*documents.items(), ("d3", {"v": "7"}), ("d2", None)]
+    expected = []
+    for doc_id, document in steps:
+        index = derived.apply_index(index, "things", "v", {doc_id: document})
+        manifest = derived.apply_manifest(manifest, "things", {doc_id: document}, ["v", "w"])
+        expected.append([dump_document(index).decode(), dump_document(manifest).decode()])
+    program = """(() => {
+      let [index, manifest] = ["{}", JSON.stringify({ fields: ["v", "w"] })];
+      return A[0].map(([id, document_]) => {
+        index = D.serialize(D.applyIndex(D.parse(index), "things", "v", id, document_, A[1]));
+        manifest = D.serialize(D.applyManifest(D.parse(manifest), "things", id, document_, A[1]));
+        return [index, manifest];
+      });
+    })()"""
+    assert node(program, steps, NOW) == expected
+
+
+@pytest.mark.parametrize(("depth", "width"), [(0, 2), (1, 2), (2, 1), (2, 3)])
+def test_new_documents_follow_the_existing_shards(depth: int, width: int) -> None:
+    paths = PathResolver("", shard_depth=depth, shard_width=width)
+    existing = [paths.document_path("users", doc_id) for doc_id in ("ab", "abcdefgh", "zyxwvuts")]
+    for doc_id in ("a", "abc", "0123456789"):
+        expected = paths.document_path("notes", doc_id)
+        assert node("D.newPath(A[0], 'notes', A[1])", existing, doc_id) == expected
+
+
+def test_unclear_shards_are_refused() -> None:
+    attempt = "(() => { try { return D.newPath(A[0], 'users', 'abcd'); } catch (e) { return e.message; } })()"  # noqa: E501
+    for existing in (["users/ab/ab.json"], ["users/zz/abcdef.json"]):
+        assert "cannot tell how" in node(attempt, existing)

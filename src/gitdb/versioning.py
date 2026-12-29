@@ -18,7 +18,7 @@ from urllib.parse import quote
 from .derived import (
     apply_index,
     apply_manifest,
-    manifest_documents,
+    manifest_fields,
 )
 from .diff import (
     MISSING,
@@ -563,9 +563,7 @@ def _merge_derived(
         if field is not None:
             updated = apply_index(existing, collection, field, changes)
         else:
-            fields = config.manifest_fields or sorted(
-                {name for row in manifest_documents(existing).values() for name in row}
-            )
+            fields = config.manifest_fields or manifest_fields(existing)
             updated = apply_manifest(existing, collection, changes, fields)
         plan.entries[path] = _File("", BLOB_MODE, "blob")
         plan.documents[path] = updated

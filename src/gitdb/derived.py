@@ -32,6 +32,7 @@ __all__ = [
     "build_manifest",
     "manifest_ids",
     "manifest_documents",
+    "manifest_fields",
 ]
 
 
@@ -352,6 +353,7 @@ def empty_manifest(collection: str) -> Document:
         "collection": collection,
         "updated_at": utcnow(),
         "count": 0,
+        "fields": [],
         "ids": [],
         "documents": {},
     }
@@ -383,6 +385,7 @@ def apply_manifest(
         "collection": collection,
         "updated_at": utcnow(),
         "count": len(ordered),
+        "fields": list(fields),
         "ids": ordered,
         "documents": {doc_id: projected[doc_id] for doc_id in ordered if doc_id in projected},
     }
@@ -409,3 +412,15 @@ def manifest_documents(manifest: Mapping[str, Any]) -> dict[str, dict[str, Any]]
     if not isinstance(documents, Mapping):
         return {}
     return {str(key): dict(value) for key, value in documents.items() if isinstance(value, Mapping)}
+
+
+def manifest_fields(manifest: Mapping[str, Any]) -> list[str]:
+    """Return the fields a manifest projects.
+
+    Manifests written before the list was recorded fall back to the fields their
+    rows have, which misses one that no document has yet.
+    """
+    fields = manifest.get("fields")
+    if isinstance(fields, list):
+        return [str(field) for field in fields]
+    return sorted({name for row in manifest_documents(manifest).values() for name in row})
