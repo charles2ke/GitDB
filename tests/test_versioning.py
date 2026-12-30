@@ -207,6 +207,33 @@ async def test_as_of_time_and_relative_revisions(github: FakeGitHub, connect: An
                 await run(db.as_of(bad))
 
 
+@pytest.mark.parametrize("page_size", [100, 1])
+async def test_as_of_time_ignores_commits_merged_later(
+    github: FakeGitHub, connect: Any, monkeypatch: pytest.MonkeyPatch, page_size: int
+) -> None:
+    diverge(
+        github,
+        {ADA: {"_id": "ada", "n": 0}},
+        {ADA: {"_id": "ada", "n": 1}},
+        {BOB: {"_id": "bob"}},
+    )
+    db = connect()
+    await run(db.merge("work"))
+    original = github._commit_list
+
+    def commit_list(query: Any, headers: Any) -> Any:
+        return original({**query, "per_page": str(page_size)}, headers)
+
+    monkeypatch.setattr(github, "_commit_list", commit_list)
+    # Dated: initial 1st, base 2nd, main 3rd, work 4th, merge 5th.
+    view = await run(db.as_of("2026-01-04T12:00:00Z"))
+    users = view.collection("users")
+    assert (await run(users.get("ada")))["n"] == 1
+    assert not await run(users.exists("bob"))
+    with pytest.raises(NotFoundError):
+        await run(db.as_of("2020-01-01"))
+
+
 # ----------------------------------------------------------------------- merge
 def diverge(github: FakeGitHub, base: Any, ours: Any, theirs: Any) -> None:
     github.commit(base)

@@ -653,6 +653,31 @@ def test_browser_editor_ignores_stale_work_and_isolates_new_edits(page: str, mod
     _run_browser_harness(page, mode, functions)
 
 
+def test_browser_scan_matches_large_integers() -> None:
+    if NODE is None:
+        pytest.skip("needs Node.js")
+    function = _browser_functions(
+        "site/index.html", ("function matches(", "/**\n       * Look documents up")
+    )[0]
+    program = f"""
+require({json.dumps(str(ROOT / "site" / "documents.js"))});
+{function}
+const found = (stored, value) => matches({{ n: stored }}, "n", value);
+console.log(JSON.stringify([
+  found(1e16, "10000000000000000"),
+  found(1e16, "1e+16"),
+  found([1, 1e22], "10000000000000000000000"),
+  found(1e16, "10000000000000001"),
+  found("1e+16", "10000000000000000"),
+]));
+"""
+    done = subprocess.run(
+        [NODE, "-e", program], capture_output=True, text=True, encoding="utf-8", check=False
+    )
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == [True, True, True, False, False]
+
+
 @pytest.mark.parametrize("page", ["site/index.html", "examples/server/static/index.html"])
 def test_browser_query_reruns_after_an_active_query(page: str) -> None:
     if NODE is None:

@@ -108,7 +108,10 @@ def resolve_revision(db: Any, revision: str) -> Steps[str]:
 
 
 def resolve_time(db: Any, when: datetime | str) -> Steps[str]:
-    """Return the last commit made at or before ``when`` (UTC unless it says otherwise)."""
+    """Return the last first-parent commit made at or before ``when``.
+
+    ``when`` is UTC unless it says otherwise.
+    """
     try:
         moment = when if isinstance(when, datetime) else datetime.fromisoformat(when)
     except ValueError as exc:
@@ -116,13 +119,24 @@ def resolve_time(db: Any, when: datetime | str) -> Steps[str]:
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=UTC)
     until = moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    commits = yield db.client.get_json(
-        f"/repos/{db.repo}/commits",
-        params={"sha": db.read_ref, "until": until, "per_page": 1},
-    )
-    if not commits:
-        raise NotFoundError(f"{db.read_ref} has no commit at or before {until}")
-    return str(commits[0]["sha"])
+    # GitHub lists every reachable commit, including those a later merge brought
+    # in, so follow first parents to see only what the ref itself pointed at.
+    cursor = str(db.read_ref)
+    listed: dict[str, Any] = {}
+    while True:
+        if cursor not in listed:
+            page = yield db.client.get_json(
+                f"/repos/{db.repo}/commits", params={"sha": cursor, "per_page": 100}
+            )
+            listed.update((str(commit["sha"]), commit) for commit in page)
+            if cursor not in listed:  # a branch or tag name: start at its tip
+                cursor = str(page[0]["sha"])
+        commit = listed[cursor]
+        if commit["commit"]["committer"]["date"] <= until:
+            return cursor
+        if not commit["parents"]:
+            raise NotFoundError(f"{db.read_ref} has no commit at or before {until}")
+        cursor = str(commit["parents"][0]["sha"])
 
 
 def as_of(db: Any, when: datetime | str) -> Steps[Any]:

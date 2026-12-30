@@ -306,7 +306,16 @@ class FakeGitHub:
             return self._missing()
         until = query.get("until", "9")
         found = [sha for sha in self._ancestors(commit) if self.commits[sha]["date"] <= until]
-        return self._json([{"sha": sha} for sha in found[: int(query.get("per_page", 30))]])
+        return self._json(
+            [
+                {
+                    "sha": sha,
+                    "commit": {"committer": {"date": self.commits[sha]["date"]}},
+                    "parents": [{"sha": parent} for parent in self.commits[sha]["parents"]],
+                }
+                for sha in found[: int(query.get("per_page", 30))]
+            ]
+        )
 
     def _commit_resolve(self, ref: str, _query: Any, headers: Any) -> Reply:
         commit = self._resolve(ref)

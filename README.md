@@ -594,12 +594,14 @@ for change in diff.changes:
     for field in change.fields:
         print(field.path, field.before, field.after)
 
-db.as_of("2026-12-01").collection("users").get("ada")  # last commit up to that time
+db.as_of("2026-12-01").collection("users").get("ada")  # the branch as it was then
 db.as_of("main~3")  # or a branch, tag, sha, or "HEAD~N"
 ```
 
 A string starting with `YYYY-MM-DD` is a time (UTC unless it carries an offset);
-anything else is a revision. The view `as_of()` returns is read-only.
+anything else is a revision. A time selects the last commit up to it on the
+branch's first-parent history, so commits a later merge brought in do not count.
+The view `as_of()` returns is read-only.
 
 `merge()` brings another branch into this one, for the review-then-merge
 workflow:

@@ -397,7 +397,9 @@
         const stored = document_[field];
         if (stored === undefined) return false;
         const candidates = Array.isArray(stored) ? stored : [stored];
-        return candidates.some((item) => GitDbDocuments.indexKey(item) === value);
+        // indexKey() writes large numbers like a float (1e+16); Python writes integers out.
+        return candidates.some((item) => GitDbDocuments.indexKey(item) === value
+          || (Number.isInteger(item) && String(BigInt(item)) === value));
       }
 
       /**
