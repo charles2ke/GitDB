@@ -1499,8 +1499,7 @@ class AsyncBatch:
     def expectations(self) -> int:
         return len(self._expectations)
 
-    async def _verify(self) -> None:
-        db = getattr(self, "_verify_db", self.db)
+    async def _verify(self, db: AsyncGitDb) -> None:
         for path, (expected_sha, expected_rev, absent) in self._expectations.items():
             document, sha = await db._read(path, fresh=True)
             if absent and sha is not None:
@@ -1529,7 +1528,7 @@ class AsyncBatch:
             head = await self.db.resolve_ref(refresh=True)
             view = self.db.at(head)
             await self._rebase(view)
-            self._verify_db = view
+            await self._verify(view)
             try:
                 return await self._commit_once(view, head, retries=0)
             except MergeConflictError:
@@ -1559,12 +1558,10 @@ class AsyncBatch:
         source = view or self.db
         for collection, changes in self._collections.items():
             puts.update(await source._derived_documents(collection, changes))
-        verify = self._verify if self._expectations else None
         result = await self.db._commit(
             puts,
             list(self._deletes),
             message=self.message,
-            verify=verify,
             retries=retries,
             base_commit=base_commit,
         )

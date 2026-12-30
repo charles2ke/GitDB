@@ -324,6 +324,22 @@ def _commit_merge(db: Any, plan: _Plan, ours: str, theirs: str, message: str) ->
     for path, document in plan.documents.items():
         blob = yield db._create_blob(document)
         tree.append({"path": path, "mode": BLOB_MODE, "type": "blob", "sha": blob})
+    additions = [entry["path"] for entry in tree if entry["sha"] is not None]
+    removals = [
+        entry
+        for entry in tree
+        if entry["sha"] is None
+        and any(
+            entry["path"].startswith(path + "/") or path.startswith(entry["path"] + "/")
+            for path in additions
+        )
+    ]
+    if removals:
+        response = yield db.client.request(
+            "POST", f"/repos/{db.repo}/git/trees", json={"base_tree": tree_sha, "tree": removals}
+        )
+        tree_sha = str(response.json()["sha"])
+        tree = [entry for entry in tree if entry not in removals]
     if tree:
         response = yield db.client.request(
             "POST", f"/repos/{db.repo}/git/trees", json={"base_tree": tree_sha, "tree": tree}
@@ -391,7 +407,29 @@ def _plan_merge(
             entries[path] = _File("", BLOB_MODE, "blob")
             documents[path] = merged
 
-    conflicts.extend(_path_clashes(base, ours, theirs, entries))
+    for conflict in _path_clashes(base, ours, theirs, entries):
+        if resolve is None:
+            conflicts.append(conflict)
+            continue
+        value = resolve_conflict(conflict, resolve)
+        if value == conflict.ours:
+            selected = ours
+        elif value == conflict.theirs:
+            selected = theirs
+        else:
+            raise ValidationError(f"{conflict.path} can only be resolved to ours or theirs")
+        prefix = conflict.path + "/"
+        paths = {
+            path
+            for path in {*ours, *selected, *entries}
+            if path == conflict.path or path.startswith(prefix)
+        }
+        for path in paths:
+            documents.pop(path, None)
+            if selected.get(path) == ours.get(path):
+                entries.pop(path, None)
+            else:
+                entries[path] = selected.get(path)
     located = {path: where for path in entries if (where := db.paths.locate(path)) is not None}
     plan = _Plan(entries, documents, tuple(sorted(located.values())), conflicts)
     if conflicts:
@@ -525,14 +563,19 @@ def _merge_derived(
     """
     documents = {
         path: where
-        for path in {*ours, *theirs, *plan.entries}
+        for path in {*base, *ours, *theirs, *plan.entries}
         if (where := db.paths.locate(path)) is not None
     }
     body_cache: dict[str, Document] = {}
     derived_cache: dict[str, Document] = {}
+    final = {*ours, *(path for path, entry in plan.entries.items() if entry is not None)}
+    final -= {path for path, entry in plan.entries.items() if entry is None}
     for path in sorted({*ours, *theirs}):
         derived = db.paths.locate_derived(path)
         if derived is None:
+            continue
+        parts = path.split("/")
+        if any("/".join(parts[:end]) in final for end in range(1, len(parts))):
             continue
         collection, field = derived
         config = db.config(collection)
@@ -555,7 +598,7 @@ def _merge_derived(
                 continue
             after = plan.entries.get(where_path, ours.get(where_path))
             side_entry = selected_side.get(where_path)
-            if after != side_entry or (selected_side is theirs and after != base.get(where_path)):
+            if after != side_entry or after != base.get(where_path):
                 changed[where_path] = doc_id
                 if after is not None and where_path not in plan.documents:
                     current[where_path] = after.sha

@@ -335,6 +335,52 @@ async def test_merge_reports_a_file_that_became_a_directory(
     assert [conflict.path for conflict in caught.value.conflicts] == ["x"]
 
 
+@pytest.mark.parametrize("file_on_ours", [True, False])
+@pytest.mark.parametrize("winner", ["ours", "theirs"])
+async def test_merge_resolves_file_directory_conflicts(
+    github: FakeGitHub, connect: Any, file_on_ours: bool, winner: str
+) -> None:
+    file_side = {"x": b'"file"'}
+    directory_side = {"x/y": b'"child"', "x/z": b'"sibling"'}
+    sides = (file_side, directory_side) if file_on_ours else (directory_side, file_side)
+    diverge(github, {BOB: {}}, *sides)
+    db = connect()
+    dry = await run(db.merge("work", dry_run=True))
+    assert [conflict.path for conflict in dry.conflicts] == ["x"]
+    assert github.writes() == []
+    await run(db.merge("work", resolve=winner))
+    files = github.files()
+    selected_file = (winner == "ours") == file_on_ours
+    assert {path for path in files if path == "x" or path.startswith("x/")} == (
+        {"x"} if selected_file else {"x/y", "x/z"}
+    )
+    assert files[BOB] == {}
+
+
+async def test_file_directory_conflict_callable_resolution(
+    github: FakeGitHub, connect: Any
+) -> None:
+    diverge(github, {}, {"x": b'"file"'}, {"x/y": b'"child"'})
+    db = connect()
+    with pytest.raises(ValidationError, match="only be resolved"):
+        await run(db.merge("work", resolve=lambda _conflict: "invalid"))
+    assert github.writes() == []
+    await run(db.merge("work", resolve=lambda conflict: conflict.theirs))
+    assert github.files()["x/y"] == "child"
+    assert "x" not in github.files()
+
+
+async def test_file_directory_resolution_reports_changed_documents(
+    github: FakeGitHub, connect: Any
+) -> None:
+    child = f"{ADA}/child"
+    diverge(github, {}, {child: b'"child"'}, {ADA: {"_id": "ada", "team": "blue"}})
+    result = await run(connect().merge("work", resolve="theirs"))
+    assert result.documents == (("users", "ada"),)
+    assert github.files()[ADA]["team"] == "blue"
+    assert child not in github.files()
+
+
 async def test_merge_without_anything_new(github: FakeGitHub, connect: Any) -> None:
     github.commit({ADA: {"_id": "ada"}})
     github.branch("work")
@@ -406,6 +452,48 @@ async def test_fast_forward_merge_rebuilds_stale_derived_files(
     files = github.files()
     assert files["data/_index/users/team.json"]["values"] == {"blue": ["ada"]}
     assert files["data/_manifest/users.json"]["documents"]["ada"] == {"team": "blue", "n": 1}
+
+
+async def test_merge_reconciles_ours_derived_files_with_ours_document_changes(
+    github: FakeGitHub, connect: Any
+) -> None:
+    db = connect(indexes={"users": ["team"]}, manifests={"users": ["team"]})
+    await run(
+        insert_many(
+            db.collection("users"),
+            [
+                {"_id": "ada", "team": "red"},
+                {"_id": "bob", "team": "red"},
+                {"_id": "eve", "team": "gold"},
+            ],
+        )
+    )
+    github.branch("work")
+    github.commit(
+        {
+            ADA: {"_id": "ada", "team": "blue"},
+            BOB: None,
+            "data/users/new.json": {"_id": "new", "team": "green"},
+        }
+    )
+    github.commit({"other.txt": b'"work"'}, branch="work")
+
+    await run(connect().merge("work"))
+
+    files = github.files()
+    assert files["data/_index/users/team.json"]["values"] == {
+        "blue": ["ada"],
+        "gold": ["eve"],
+        "green": ["new"],
+    }
+    manifest = files["data/_manifest/users.json"]
+    assert manifest["documents"] == {
+        "ada": {"team": "blue"},
+        "eve": {"team": "gold"},
+        "new": {"team": "green"},
+    }
+    assert manifest["ids"] == ["ada", "eve", "new"]
+    assert manifest["count"] == 3
 
 
 async def test_merge_reads_each_changed_document_once(github: FakeGitHub, connect: Any) -> None:

@@ -447,6 +447,24 @@ async def test_batch_preconditions_block_stale_writes(db: AsyncGitDb) -> None:
     assert not [call for call in respx.calls if str(call.request.url).endswith("/git/blobs")]
 
 
+@pytest.mark.parametrize(
+    "guard", [{"expected_sha": "stale"}, {"expected_rev": 3}, {"absent": True}]
+)
+@respx.mock
+async def test_batch_failed_guard_is_not_retried(db: AsyncGitDb, guard: dict) -> None:
+    register_commit_endpoints(respx)
+    respx.get(f"{CONTENTS}/{ADA}").mock(
+        return_value=json_response(contents_payload(ADA, {"_id": "ada", "_rev": 7}, sha="fresh"))
+    )
+    batch = db.batch("guarded")
+    batch.put("users", "ada", {"name": "Ada"}, **guard)
+    with pytest.raises(ConflictError):
+        await batch.commit()
+    assert sum("/git/ref/heads/" in str(call.request.url) for call in respx.calls) == 1
+    assert sum(f"/contents/{ADA}" in str(call.request.url) for call in respx.calls) == 1
+    assert all(call.request.method == "GET" for call in respx.calls)
+
+
 @respx.mock
 async def test_batch_retries_when_the_branch_moved(db: AsyncGitDb) -> None:
     respx.post(f"{API}/repos/{REPO}/git/blobs").mock(

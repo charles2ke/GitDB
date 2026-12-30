@@ -261,6 +261,27 @@ def test_batch_precondition_on_revision(db: GitDb) -> None:
         batch.commit()
 
 
+@pytest.mark.parametrize(
+    "guard", [{"expected_sha": "stale"}, {"expected_rev": 3}, {"absent": True}]
+)
+@responses.activate
+def test_batch_failed_guard_is_not_retried(db: GitDb, guard: dict) -> None:
+    register_commit_endpoints()
+    responses.add(
+        responses.GET,
+        contents_url("data/users/ada.json"),
+        json=contents_payload("data/users/ada.json", {"_id": "ada", "_rev": 7}, sha="fresh"),
+        status=200,
+    )
+    batch = db.batch("guarded")
+    batch.put("users", "ada", {"name": "Ada"}, **guard)
+    with pytest.raises(ConflictError):
+        batch.commit()
+    assert sum("/git/ref/heads/" in call.request.url for call in responses.calls) == 1
+    assert sum("/contents/data/users/ada.json" in call.request.url for call in responses.calls) == 1
+    assert all(call.request.method == "GET" for call in responses.calls)
+
+
 @responses.activate
 def test_batch_absent_precondition_and_success(db: GitDb) -> None:
     responses.add(

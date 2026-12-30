@@ -191,6 +191,7 @@ class Batch:
                     raise ConflictError("branch moved while preparing the batch")
             view = self.db.at(head)
             self._rebase(view)
+            self._verify(view)
             try:
                 return self._commit_once(view, head, retries=0)
             except MergeConflictError:
@@ -234,7 +235,6 @@ class Batch:
             puts,
             deletes,
             message=self.message,
-            verify=(lambda: self._verify(view)) if self._expects else None,
             retries=retries,
             base_commit=base_commit,
         )
