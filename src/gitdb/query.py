@@ -284,9 +284,18 @@ class _BaseQuery:
             raise ValidationError(f"column names clash with group fields: {', '.join(clash)}")
         needed = {*self._groups, *(field for _, field in specs.values() if field is not None)}
         documents = yield from self._matching(needed, None)
+        def group_key(value: Any) -> Any:
+            if isinstance(value, Mapping):
+                return "object", tuple(
+                    (name, group_key(item)) for name, item in sorted(value.items())
+                )
+            if isinstance(value, (list, tuple)):
+                return "array", tuple(group_key(item) for item in value)
+            return _sort_key(value)
+
         groups: dict[Any, list[Document]] = {} if self._groups else {(): []}
         for document in documents:
-            key = tuple(_sort_key(document.get(field)) for field in self._groups)
+            key = tuple(group_key(document.get(field)) for field in self._groups)
             groups.setdefault(key, []).append(document)
         rows = [
             {
