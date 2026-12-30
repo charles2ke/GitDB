@@ -407,6 +407,18 @@ async def test_batch_put_increments_supplied_revision(db: AsyncGitDb) -> None:
     assert batch._puts[ADA]["_rev"] == 8
 
 
+@pytest.mark.parametrize("guard_first", [False, True])
+async def test_batch_rejects_queued_guard_and_base(db: AsyncGitDb, guard_first: bool) -> None:
+    batch = db.batch("guarded merge")
+    first = {"expected_rev": 1} if guard_first else {"base": {"_rev": 1, "n": 0}}
+    second = {"base": {"_rev": 1, "n": 0}} if guard_first else {"expected_rev": 1}
+    batch.put("users", "ada", {"n": 1}, **first)
+    with pytest.raises(ValidationError, match="base"):
+        batch.put("users", "ada", {"n": 2}, **second)
+    assert batch.operations == 1
+    assert batch._puts[ADA]["n"] == 1
+
+
 @respx.mock
 async def test_batch_preconditions_block_stale_writes(db: AsyncGitDb) -> None:
     register_commit_endpoints(respx)
@@ -579,7 +591,7 @@ async def test_transaction_keeps_the_work_branch_when_publishing_conflicts(
 @respx.mock
 async def test_indexed_writes_update_the_index_in_the_same_commit() -> None:
     db = AsyncGitDb(REPO, token="t", indexes={"users": ["email"]})
-    respx.get(f"{CONTENTS}/data/_index/users/email.json").mock(
+    respx.get(f"{RAW}/{REPO}/commit0/data/_index/users/email.json").mock(
         return_value=json_response({"message": "Not Found"}, 404)
     )
     register_commit_endpoints(respx, ["blobIndex", "blobDoc"])

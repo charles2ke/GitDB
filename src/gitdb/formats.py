@@ -6,6 +6,7 @@ import contextlib
 import csv
 import io
 import json
+import math
 import os
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import Any, BinaryIO
@@ -122,7 +123,7 @@ def from_json(source: Any) -> Iterator[Document]:
     with _opened(source, "rb") as handle:
         text = handle.read().decode("utf-8-sig")
     try:
-        data = json.loads(text)
+        data = json.loads(text, parse_constant=_reject_constant, parse_float=_finite_float)
     except ValueError:
         data = list(_json_lines(text))
     for number, record in enumerate(data if isinstance(data, list) else [data], start=1):
@@ -136,6 +137,17 @@ def _json_lines(text: str) -> Iterator[Any]:
     for number, line in enumerate(text.split("\n"), start=1):
         if line.strip():
             try:
-                yield json.loads(line)
+                yield json.loads(line, parse_constant=_reject_constant, parse_float=_finite_float)
             except ValueError as exc:
                 raise ValidationError(f"line {number} is not valid JSON: {exc}") from exc
+
+
+def _reject_constant(constant: str) -> None:
+    raise ValueError(f"{constant} is not valid JSON")
+
+
+def _finite_float(number: str) -> float:
+    value = float(number)
+    if not math.isfinite(value):
+        raise ValueError(f"{number} is outside the finite number range")
+    return value

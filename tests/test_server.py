@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import re
+import shutil
+import subprocess
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -11,6 +15,7 @@ import responses
 from fastapi.testclient import TestClient
 
 from gitdb import GitDb
+from gitdb.derived import apply_manifest, build_index
 from tests.conftest import API, REPO, blob_url, tree_payload, tree_url
 from tests.fake_github import FakeGitHub
 from tests.test_examples import load_example
@@ -190,6 +195,88 @@ def test_edits_refuse_to_overwrite(github: FakeGitHub, client: TestClient) -> No
     assert github.files()["data/users/ada.json"] == {"n": 3}
 
 
+@pytest.mark.parametrize("action", ["insert", "replace", "delete"])
+@pytest.mark.parametrize("phase", ["discovery", "publish", "both"])
+def test_edits_restart_discovery_and_preserve_concurrent_derived_files(
+    github: FakeGitHub, client: TestClient, action: str, phase: str
+) -> None:
+    ada = "data/users/ada.json"
+    bob = "data/users/bob.json"
+    index = "data/_index/users/team.json"
+    manifest = "data/_manifest/users.json"
+    github.commit({bob: {"_id": "bob", "team": "old"}})
+    if action != "insert":
+        github.commit({ada: {"_id": "ada", "team": "red"}})
+    sign_in(client)
+    sha = open_document(client, "ada").json()["sha"] if action != "insert" else ""
+    raced: list[str] = []
+
+    def race(method: str, path: str) -> None:
+        point = (
+            "discovery"
+            if method == "GET" and "/git/trees/" in path
+            else "publish"
+            if method == "PATCH"
+            else ""
+        )
+        if not point or point in raced or phase not in (point, "both"):
+            return
+        raced.append(point)
+        documents = {
+            entry.rsplit("/", 1)[-1][:-5]: document
+            for entry, document in github.files().items()
+            if entry.startswith("data/users/")
+        }
+        documents["bob"] = {"_id": "bob", "team": point}
+        github.commit(
+            {
+                bob: documents["bob"],
+                index: build_index("users", "team", documents),
+                manifest: apply_manifest({}, "users", documents, ["team"]),
+            }
+        )
+
+    github.before = race
+    response = edit(client, action, id="ada", sha=sha, text='{"team": "blue"}')
+    github.before = None
+    assert response.status_code == (201 if action == "insert" else 200), response.text
+    assert raced == (["discovery", "publish"] if phase == "both" else [phase])
+    files = github.files()
+    documents = {
+        entry.rsplit("/", 1)[-1][:-5]: document
+        for entry, document in files.items()
+        if entry.startswith("data/users/")
+    }
+    expected_index = build_index("users", "team", documents)
+    assert files[index]["values"] == expected_index["values"]
+    assert files[index]["ids"] == expected_index["ids"]
+    assert files[manifest]["documents"] == {
+        doc_id: {"team": document["team"]} for doc_id, document in documents.items()
+    }
+    assert (ada in files) == (action != "delete")
+
+
+@pytest.mark.parametrize("action", ["insert", "replace", "delete"])
+def test_edit_retry_preserves_document_guard(
+    github: FakeGitHub, client: TestClient, action: str
+) -> None:
+    path = "data/users/ada.json"
+    if action != "insert":
+        github.commit({path: {"n": 1}})
+    sign_in(client)
+    sha = open_document(client, "ada").json()["sha"] if action != "insert" else ""
+
+    def race(method: str, _path: str) -> None:
+        if method == "PATCH":
+            github.before = None
+            github.commit({path: {"n": 2}})
+
+    github.before = race
+    response = edit(client, action, id="ada", sha=sha, text='{"n": 9}')
+    assert response.status_code == 409
+    assert github.files()[path] == {"n": 2}
+
+
 def test_edits_maintain_stored_indexes_manifests_and_shards(
     github: FakeGitHub, client: TestClient
 ) -> None:
@@ -232,6 +319,8 @@ def test_edits_refuse_an_unclear_layout(github: FakeGitHub, client: TestClient) 
         ({"id": "ada", "text": "{"}, 422),
         ({"id": "ada", "text": "[]"}, 422),
         ({"id": "ada", "text": '{"n": NaN}'}, 422),
+        ({"id": "ada", "text": '{"n": Infinity}'}, 422),
+        ({"id": "ada", "text": '{"n": 1e999}'}, 422),
         ({"id": "../x", "text": "{}"}, 422),
         ({"id": "ada", "text": '{"n": "one"}'}, 422),
     ],
@@ -249,3 +338,251 @@ def test_edits_reject_bad_documents(
         missing = edit(client, "delete", id="nobody", sha="0")
         assert missing.status_code == 404
     assert github.writes() == []
+
+
+NODE = shutil.which("node")
+ROOT = Path(__file__).parents[1]
+
+
+def _browser_functions(page: str, *ranges: tuple[str, str]) -> list[str]:
+    html = (ROOT / page).read_text(encoding="utf-8")
+    _, marker, tail = html.partition("<script>")
+    script, end_marker, _ = tail.partition("</script>")
+    assert marker and end_marker
+    result = []
+    for start, end in ranges:
+        start_at = script.index(start)
+        end_at = script.index(end, start_at)
+        result.append(script[start_at:end_at])
+    return result
+
+
+def _run_browser_harness(page: str, mode: str, functions: list[str]) -> None:
+    if NODE is None:
+        pytest.skip("needs Node.js")
+    program = r"""
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const input = JSON.parse(fs.readFileSync(0, "utf8"));
+const deferred = () => {
+  let resolve;
+  const promise = new Promise((done) => { resolve = done; });
+  return { promise, resolve };
+};
+const labels = {
+  insert: { title: "New document in", idle: "Create", busy: "Creating...", done: "Created" },
+  edit: { title: "Edit", idle: "Save", busy: "Saving...", done: "Saved" },
+  delete: { title: "Delete", idle: "Delete", busy: "Deleting...", done: "Deleted" },
+};
+const primary = {
+  disabled: false, textContent: "", classList: { toggle() {} },
+};
+const cancel = { disabled: false };
+const form = {
+  text: { value: "", readOnly: false, focus() {} },
+  document_id: { value: "" },
+  message: { value: "", placeholder: "", focus() {} },
+  ariaBusy: "false",
+  reset() {
+    this.text.value = "";
+    this.document_id.value = "";
+    this.message.value = "";
+  },
+  querySelector() { return primary; },
+  querySelectorAll() { return [primary, cancel]; },
+  setAttribute(name, value) { if (name === "aria-busy") this.ariaBusy = value; },
+};
+const node = () => ({ textContent: "", classList: { toggle() {} } });
+const status = node();
+const title = node();
+const editorId = node();
+const closes = [];
+const dialog = {
+  showModal() {},
+  close() {
+    closes.push({
+      text: form.text.value, ariaBusy: form.ariaBusy, disabled: primary.disabled,
+    });
+  },
+};
+const elements = {
+  "#editor": form,
+  "#editor-dialog": dialog,
+  "#editor-title": title,
+  "#editor-id": editorId,
+  "#editor-status": status,
+};
+const $ = (selector) => elements[selector];
+const say = (element, message) => { element.textContent = message; };
+const busy = (target, isBusy, label) => {
+  for (const control of target.querySelectorAll("button")) control.disabled = isBusy;
+  primary.textContent = isBusy ? label.busy : label.idle;
+  target.setAttribute("aria-busy", String(isBusy));
+};
+const documents = {
+  editable: (document_) => document_,
+  serialize: (value) => JSON.stringify(value),
+  parse: (text) => JSON.parse(text),
+  isValidName: () => true,
+  newId: () => "generated",
+};
+const loads = new Map();
+const load = (id) => {
+  const request = deferred();
+  loads.set(id, request);
+  return request.promise;
+};
+const openDocument = (_collection, id) => load(id);
+const api = (path) => {
+  const query = new URLSearchParams(path.slice(path.indexOf("?") + 1));
+  return load(query.get("id"));
+};
+let saveCount = 0;
+let resolveSecondSave;
+const commitDocument = () => {
+  saveCount++;
+  return saveCount === 1
+    ? Promise.resolve({})
+    : new Promise((resolve) => { resolveSecondSave = resolve; });
+};
+const post = () => {
+  saveCount++;
+  return saveCount === 1
+    ? Promise.resolve({ id: "saved-1" })
+    : new Promise((resolve) => { resolveSecondSave = resolve; });
+};
+let refreshCount = 0;
+const firstRefresh = deferred();
+const refresh = () => ++refreshCount === 1 ? firstRefresh.promise : Promise.resolve();
+let ui;
+if (input.mode !== "layout") {
+  const build = new Function(
+    "openDocument", "api", "URLSearchParams", "GitDbDocuments", "$", "EDITOR_LABELS",
+    "say", "busy", "commitDocument", "post", "refresh",
+    `let editing = null;
+     ${input.functions[0]}
+     ${input.functions[1]}
+     return {
+       openEditor, submitEditor,
+       closeEditor() { editing = null; },
+       get editing() { return editing; },
+     };`,
+  );
+  ui = build(
+    openDocument, api, URLSearchParams, documents, $, labels, say, busy,
+    commitDocument, post, refresh,
+  );
+}
+(async () => {
+  if (input.mode === "open-race") {
+    const oldLoad = ui.openEditor("edit", "users", "old");
+    ui.closeEditor();
+    const newLoad = ui.openEditor("edit", "users", "new");
+    loads.get("new").resolve({ sha: "new-sha", document: { name: "new" }, text: "new" });
+    await newLoad;
+    assert.equal(form.text.value, input.example ? "new" : '{"name":"new"}');
+    loads.get("old").resolve({ sha: "old-sha", document: { name: "old" }, text: "old" });
+    await oldLoad;
+    assert.equal(form.text.value, input.example ? "new" : '{"name":"new"}');
+    assert.equal(ui.editing.sha, "new-sha");
+    assert.equal(primary.disabled, false);
+  } else if (input.mode === "submit-race") {
+    await ui.openEditor("insert", "users");
+    form.document_id.value = "first";
+    const firstSave = ui.submitEditor();
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(refreshCount, 1);
+    assert.deepEqual(closes[0], { text: "", ariaBusy: "false", disabled: false });
+
+    await ui.openEditor("insert", "users");
+    form.document_id.value = "second";
+    const secondSave = ui.submitEditor();
+    assert.equal(ui.editing.saving, true);
+    assert.equal(primary.disabled, true);
+
+    firstRefresh.resolve();
+    await firstSave;
+    assert.equal(ui.editing.saving, true);
+    assert.equal(primary.disabled, true);
+    assert.equal(form.ariaBusy, "true");
+
+    resolveSecondSave({ id: "saved-2" });
+    await secondSave;
+  } else {
+    require(input.documentsPath);
+    const documents = globalThis.GitDbDocuments;
+    const files = new Map([
+      ["users/ada.json", "plain-sha"],
+      ["users/ad/ada.json", "sharded-sha"],
+    ]);
+    let writes = 0;
+    const readHead = async () => ({ head: "head", files });
+    const documentPaths = (contents) => [...contents.keys()];
+    const pathOf = (contents, collection, id) => [...contents.keys()].find(
+      (path) => path.startsWith(`${collection}/`) && path.endsWith(`/${id}.json`),
+    );
+    const never = async () => { writes++; throw new Error("unexpected write"); };
+    const commit = new Function(
+      "GitDbDocuments", "readHead", "documentPaths", "pathOf", "readFile", "joinPath", "github",
+      `let session = { root: "data", branch: "main" };
+       const DERIVED = ["_index", "_manifest"];
+       ${input.functions[0]}
+       return commitDocument;`,
+    )(
+      documents,
+      readHead,
+      documentPaths,
+      pathOf,
+      never,
+      (...parts) => parts.filter(Boolean).join("/"),
+      never,
+    );
+    for (const body of [{ name: "updated" }, null]) {
+      await assert.rejects(
+        commit({ collection: "users", id: "ada", body, sha: "plain-sha", message: "write" }),
+        /cannot tell how this repository shards its documents/,
+      );
+    }
+    assert.equal(writes, 0);
+  }
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
+"""
+    done = subprocess.run(
+        [NODE, "-e", program],
+        input=json.dumps(
+            {
+                "mode": mode,
+                "example": page.startswith("examples/"),
+                "functions": functions,
+                "documentsPath": str(ROOT / "site" / "documents.js"),
+            }
+        ),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+
+
+@pytest.mark.parametrize("page", ["site/index.html", "examples/server/static/index.html"])
+@pytest.mark.parametrize("mode", ["open-race", "submit-race"])
+def test_browser_editor_ignores_stale_work_and_isolates_new_edits(page: str, mode: str) -> None:
+    functions = _browser_functions(
+        page,
+        ("async function openEditor(", "async function submitEditor("),
+        ("async function submitEditor(", "/** Show the table that was edited"),
+    )
+    _run_browser_harness(page, mode, functions)
+
+
+def test_hosted_writes_validate_existing_ambiguous_layouts() -> None:
+    functions = _browser_functions(
+        "site/index.html",
+        ("async function commitDocument(", "/** Union of the document keys"),
+    )
+    _run_browser_harness("site/index.html", "layout", functions)

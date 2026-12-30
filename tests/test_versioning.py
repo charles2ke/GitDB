@@ -22,6 +22,7 @@ from gitdb import (
     NotFoundError,
     ValidationError,
 )
+from gitdb.derived import apply_manifest, build_index
 from tests.conftest import REPO
 from tests.fake_github import FakeGitHub
 
@@ -390,6 +391,91 @@ async def test_merge_recomputes_index_and_manifest(github: FakeGitHub, connect: 
     assert {**manifest, "updated_at": 0} == {**expected, "updated_at": 0}
 
 
+async def test_fast_forward_merge_rebuilds_stale_derived_files(
+    github: FakeGitHub, connect: Any
+) -> None:
+    db = connect(indexes={"users": ["team"]}, manifests={"users": ["team", "n"]})
+    await run(db.collection("users").insert({"team": "red", "n": 0}, id="ada"))
+    github.branch("work")
+
+    work = connect().on_branch("work").collection("users")
+    await run(work.update("ada", {"team": "blue", "n": 1}))
+
+    result = await run(connect().merge("work"))
+    assert result.merged
+    files = github.files()
+    assert files["data/_index/users/team.json"]["values"] == {"blue": ["ada"]}
+    assert files["data/_manifest/users.json"]["documents"]["ada"] == {"team": "blue", "n": 1}
+
+
+async def test_merge_reads_each_changed_document_once(github: FakeGitHub, connect: Any) -> None:
+    options: dict[str, Any] = {
+        "indexes": {"users": ["team", "role", "city"]},
+        "manifests": {"users": ["team"]},
+    }
+    document = {"team": "red", "role": "dev", "city": "A"}
+    seed = connect(**options).collection("users")
+    await run(insert_many(seed, [{"_id": "ada", **document}, {"_id": "bob", **document}]))
+    github.branch("work")
+    work = connect().on_branch("work").collection("users")
+    await run(work.update("ada", {"team": "blue"}))
+    await run(work.update("bob", {"team": "green"}))
+    tree = github.trees[github.commits[github.refs["work"]]["tree"]]
+    changed = [tree[ADA], tree[BOB]]
+    github.calls.clear()
+
+    await run(connect(**options).merge("work"))
+
+    reads = github.reads("/git/blobs/")
+    assert [sum(path.endswith(sha) for path in reads) for sha in changed] == [1, 1]
+
+
+async def test_merge_reconciles_source_manifest_changed_with_stale_document(
+    github: FakeGitHub, connect: Any
+) -> None:
+    db = connect(manifests={"users": ["team"]})
+    await run(db.collection("users").insert({"team": "red"}, id="ada"))
+    github.branch("work")
+    await run(connect().on_branch("work").collection("users").update("ada", {"team": "blue"}))
+    path = "data/_manifest/users.json"
+    manifest = github.files("work")[path]
+    manifest["fields"].append("extra")
+    github.commit({path: manifest}, branch="work")
+
+    await run(db.merge("work"))
+
+    result = github.files()[path]
+    assert result["fields"] == ["team", "extra"]
+    assert result["documents"]["ada"] == {"team": "blue"}
+
+
+async def test_merge_preserves_source_only_manifest_projection(
+    github: FakeGitHub, connect: Any
+) -> None:
+    db = connect(manifests={"users": ["team", "n"]})
+    await run(db.collection("users").insert({"team": "red", "n": 0}, id="ada"))
+    github.branch("work")
+    github.commit({BOB: {"_id": "bob", "team": "green", "n": 2}})
+    source_manifest = {
+        "collection": "users",
+        "updated_at": 0,
+        "count": 1,
+        "fields": ["team", "n", "extra"],
+        "ids": ["ada"],
+        "documents": {"ada": {"team": "red", "n": 0, "extra": "kept"}},
+    }
+    github.commit(
+        {"data/_manifest/users.json": source_manifest},
+        branch="work",
+    )
+
+    await run(connect(manifests={"users": ["team", "n"]}).merge("work"))
+    manifest = github.files()["data/_manifest/users.json"]
+    assert manifest["fields"] == ["team", "n", "extra"]
+    assert manifest["documents"]["ada"] == {"team": "red", "n": 0, "extra": "kept"}
+    assert manifest["documents"]["bob"] == {"team": "green", "n": 2}
+
+
 async def test_batch_put_with_base_merges_concurrent_edits(
     github: FakeGitHub, connect: Any
 ) -> None:
@@ -418,6 +504,50 @@ async def test_batch_put_with_base_merges_concurrent_edits(
     assert github.files()[ADA]["b"] == 5
     with pytest.raises(ValidationError):
         db.batch().put("users", "ada", {}, base=mine, expected_rev=1)
+
+
+async def test_batch_rebuilds_derived_files_on_its_parent_after_races(
+    github: FakeGitHub, connect: Any
+) -> None:
+    db = connect(indexes={"users": ["team"]}, manifests={"users": ["team"]})
+    await run(db.collection("users").insert({"team": "red"}, id="bob"))
+    raced: list[str] = []
+
+    def race(method: str, path: str) -> None:
+        point = (
+            "read"
+            if method == "GET" and "/_index/users/team.json" in path
+            else "publish"
+            if method == "PATCH"
+            else ""
+        )
+        if not point or point in raced:
+            return
+        raced.append(point)
+        documents = {"bob": {"_id": "bob", "team": point}}
+        github.commit(
+            {
+                BOB: documents["bob"],
+                "data/_index/users/team.json": build_index("users", "team", documents),
+                "data/_manifest/users.json": apply_manifest({}, "users", documents, ["team"]),
+            }
+        )
+
+    github.before = race
+    batch = db.batch("concurrent indexed insert")
+    batch.put("users", "ada", {"team": "blue"})
+    await run(batch.commit())
+    github.before = None
+    assert raced == ["read", "publish"]
+    files = github.files()
+    assert files["data/_index/users/team.json"]["values"] == {
+        "blue": ["ada"],
+        "publish": ["bob"],
+    }
+    assert files["data/_manifest/users.json"]["documents"] == {
+        "ada": {"team": "blue"},
+        "bob": {"team": "publish"},
+    }
 
 
 async def test_guarded_write_is_not_lost_to_a_commit_landing_in_between(

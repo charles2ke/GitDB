@@ -12,6 +12,7 @@ written to disk, so run this next to the browser that uses it.
 from __future__ import annotations
 
 import json
+import math
 import secrets
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -115,8 +116,14 @@ def _parse_document(text: str) -> Document:
     def reject(constant: str) -> NoReturn:
         raise ValueError(f"{constant} is not valid JSON")
 
+    def finite_float(number: str) -> float:
+        value = float(number)
+        if not math.isfinite(value):
+            raise ValueError(f"{number} is outside the finite number range")
+        return value
+
     try:
-        document = json.loads(text, parse_constant=reject)
+        document = json.loads(text, parse_constant=reject, parse_float=finite_float)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=f"not valid JSON: {exc}") from exc
     if not isinstance(document, dict):
@@ -147,13 +154,13 @@ def _shards(db: GitDb, paths: Sequence[str]) -> PathResolver:
     return resolver
 
 
-def _editable(db: GitDb, collection: str) -> tuple[GitDb, dict[str, str]]:
+def _editable(db: GitDb, collection: str, head: str) -> tuple[GitDb, dict[str, str]]:
     """Return a client that writes ``collection`` the way it is stored, and its blob shas.
 
     Shards, indexes and manifests are settings of whoever wrote the data, so they
     are read back from the repository: a write that missed one would leave it stale.
     """
-    expression = quote(f"{db.branch}:{db.root}", safe="")
+    expression = quote(f"{head}:{db.root}", safe="")
     response = db.client.request(
         "GET",
         f"/repos/{db.repo}/git/trees/{expression}",
@@ -170,6 +177,7 @@ def _editable(db: GitDb, collection: str) -> tuple[GitDb, dict[str, str]]:
     }
     documents = [path for path in blobs if "/" in path and not path.startswith("_")]
     view = db.on_branch(db.branch)
+    view.batch_retries = 0
     view.paths = _shards(db, documents)
     prefix = f"_index/{collection}/"
     view.indexes = {
@@ -184,15 +192,15 @@ def _editable(db: GitDb, collection: str) -> tuple[GitDb, dict[str, str]]:
     return view, {root + path: sha for path, sha in blobs.items()}
 
 
-def _open(db: GitDb, collection: str, doc_id: str) -> tuple[GitDb, str | None]:
+def _open(db: GitDb, collection: str, doc_id: str, head: str) -> tuple[GitDb, str | None]:
     """Return a client to edit a document with, and the blob sha it is stored under."""
     db.document_path(collection, doc_id)  # rejects bad names before any request
-    view, blobs = _editable(db, collection)
+    view, blobs = _editable(db, collection, head)
     return view, blobs.get(view.document_path(collection, doc_id))
 
 
-def _stored(db: GitDb, collection: str, doc_id: str) -> tuple[GitDb, str]:
-    view, sha = _open(db, collection, doc_id)
+def _stored(db: GitDb, collection: str, doc_id: str, head: str) -> tuple[GitDb, str]:
+    view, sha = _open(db, collection, doc_id, head)
     if sha is None:
         raise HTTPException(status_code=404, detail=f"{collection}/{doc_id} does not exist")
     return view, sha
@@ -200,7 +208,7 @@ def _stored(db: GitDb, collection: str, doc_id: str) -> tuple[GitDb, str]:
 
 def _read_document(db: GitDb, collection: str, doc_id: str) -> Mapping[str, Any]:
     """Return a document as text, because JavaScript would round large numbers."""
-    _, sha = _stored(db, collection, doc_id)
+    _, sha = _stored(db, collection, doc_id, db.resolve_ref(refresh=True))
     body = {key: value for key, value in _blob(db, sha).items() if key not in METADATA_FIELDS}
     text = json.dumps(body, indent=2, sort_keys=True, ensure_ascii=False)
     return {"collection": collection, "id": doc_id, "sha": sha, "text": text}
@@ -210,31 +218,64 @@ def _insert(
     db: GitDb, collection: str, doc_id: str, document: Document, message: str
 ) -> Mapping[str, Any]:
     doc_id = doc_id or new_id()
-    view, _ = _open(db, collection, doc_id)
-    batch = view.batch(message or f"insert {collection}/{doc_id}")
-    batch.put(collection, doc_id, document, absent=True)
-    return {"collection": collection, "id": doc_id, "commit": batch.commit()}
+    for attempt in range(db.batch_retries + 1):
+        head = db.resolve_ref(refresh=True)
+        view, _ = _open(db, collection, doc_id, head)
+        batch = view.batch(message or f"insert {collection}/{doc_id}")
+        batch.put(collection, doc_id, document, absent=True)
+        try:
+            return {
+                "collection": collection,
+                "id": doc_id,
+                "commit": batch.commit(expected_head=head),
+            }
+        except ConflictError:
+            if attempt >= db.batch_retries:
+                raise
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 def _replace(
     db: GitDb, collection: str, doc_id: str, document: Document, sha: str, message: str
 ) -> Mapping[str, Any]:
-    view, current = _stored(db, collection, doc_id)
-    if current != sha:
-        raise HTTPException(status_code=409, detail=CHANGED)
-    metadata = {key: value for key, value in _blob(db, sha).items() if key in METADATA_FIELDS}
-    batch = view.batch(message or f"update {collection}/{doc_id}")
-    batch.put(collection, doc_id, {**document, **metadata}, expected_sha=sha)
-    return {"collection": collection, "id": doc_id, "commit": batch.commit()}
+    for attempt in range(db.batch_retries + 1):
+        head = db.resolve_ref(refresh=True)
+        view, current = _stored(db, collection, doc_id, head)
+        if current != sha:
+            raise HTTPException(status_code=409, detail=CHANGED)
+        metadata = {key: value for key, value in _blob(db, sha).items() if key in METADATA_FIELDS}
+        batch = view.batch(message or f"update {collection}/{doc_id}")
+        batch.put(collection, doc_id, {**document, **metadata}, expected_sha=sha)
+        try:
+            return {
+                "collection": collection,
+                "id": doc_id,
+                "commit": batch.commit(expected_head=head),
+            }
+        except ConflictError:
+            if attempt >= db.batch_retries:
+                raise
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 def _delete(db: GitDb, collection: str, doc_id: str, sha: str, message: str) -> Mapping[str, Any]:
-    view, current = _stored(db, collection, doc_id)
-    if current != sha:
-        raise HTTPException(status_code=409, detail=CHANGED)
-    batch = view.batch(message or f"delete {collection}/{doc_id}")
-    batch.delete(collection, doc_id, expected_sha=sha)
-    return {"collection": collection, "id": doc_id, "commit": batch.commit()}
+    for attempt in range(db.batch_retries + 1):
+        head = db.resolve_ref(refresh=True)
+        view, current = _stored(db, collection, doc_id, head)
+        if current != sha:
+            raise HTTPException(status_code=409, detail=CHANGED)
+        batch = view.batch(message or f"delete {collection}/{doc_id}")
+        batch.delete(collection, doc_id, expected_sha=sha)
+        try:
+            return {
+                "collection": collection,
+                "id": doc_id,
+                "commit": batch.commit(expected_head=head),
+            }
+        except ConflictError:
+            if attempt >= db.batch_retries:
+                raise
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 def create_app(

@@ -626,6 +626,7 @@ class GitDb:
         message: str,
         verify: Callable[[], None] | None = None,
         retries: int | None = None,
+        base_commit: str | None = None,
     ) -> CommitResult:
         """Write ``puts``/``deletes`` as a single commit (blobs → tree → commit → ref).
 
@@ -636,12 +637,14 @@ class GitDb:
         self._assert_writable()
         for path, document in puts.items():
             self._validate(path, document)
-        base_commit: str | None = None
+        if base_commit is not None:
+            base_commit = str(base_commit)
         if verify is not None:
             # Check preconditions before uploading anything so a doomed commit
             # fails without leaving orphan blobs behind. The head is read first:
             # if it moves after the check, the ref update fails and we check again.
-            base_commit = self.resolve_ref(refresh=True)
+            if base_commit is None:
+                base_commit = self.resolve_ref(refresh=True)
             verify()
         # Blobs are content addressed, so they survive a rebuild and are uploaded once.
         blobs = {path: self._create_blob(document) for path, document in puts.items()}
@@ -655,10 +658,14 @@ class GitDb:
         attempts = (self.batch_retries if retries is None else max(0, int(retries))) + 1
         last_error: ConflictError | None = None
         for attempt in range(attempts):
-            if verify is None or attempt:
+            if attempt:
                 base_commit = self.resolve_ref(refresh=True)
                 if verify is not None:
                     # Re-check against the head this attempt is about to build on.
+                    verify()
+            elif base_commit is None:
+                base_commit = self.resolve_ref(refresh=True)
+                if verify is not None:
                     verify()
             base_tree = self.client.get_json(f"/repos/{self.repo}/git/commits/{base_commit}")[
                 "tree"

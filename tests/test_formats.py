@@ -61,6 +61,22 @@ def test_json_lines_and_single_objects() -> None:
     assert list(from_json(io.BytesIO(b'{\n"a": 1\n}'))) == [{"a": 1}]
 
 
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b'{"n": NaN}',
+        b'{"n": Infinity}',
+        b'{"n": -Infinity}',
+        b'{"n": 1e999}',
+        b'[{"n": 1e999}]',
+        b'{"n": 1e999}\n',
+    ],
+)
+def test_from_json_rejects_non_finite_numbers(raw: bytes) -> None:
+    with pytest.raises(ValidationError):
+        list(from_json(io.BytesIO(raw)))
+
+
 @pytest.mark.parametrize("raw", [b"[1]", b'{"a":1}\n{oops', b"3"])
 def test_from_json_rejects_anything_else(raw: bytes) -> None:
     with pytest.raises(ValidationError):

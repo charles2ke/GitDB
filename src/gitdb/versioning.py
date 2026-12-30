@@ -354,7 +354,7 @@ def _plan_merge(
         old, mine, other = base.get(path), ours.get(path), theirs.get(path)
         if mine == other or other == old:
             continue
-        if db.paths.locate_derived(path) is not None and not fast_forward:
+        if db.paths.locate_derived(path) is not None:
             continue  # recomputed below: merging index text would corrupt it
         if mine == old:
             entries[path] = other
@@ -397,8 +397,7 @@ def _plan_merge(
     if conflicts:
         return plan
     yield from _check_schemas(db, plan, located)
-    if not fast_forward:
-        yield from _merge_derived(db, base, ours, theirs, plan)
+    yield from _merge_derived(db, base, ours, theirs, plan)
     return plan
 
 
@@ -529,6 +528,8 @@ def _merge_derived(
         for path in {*ours, *theirs, *plan.entries}
         if (where := db.paths.locate(path)) is not None
     }
+    body_cache: dict[str, Document] = {}
+    derived_cache: dict[str, Document] = {}
     for path in sorted({*ours, *theirs}):
         derived = db.paths.locate_derived(path)
         if derived is None:
@@ -541,29 +542,48 @@ def _merge_derived(
         if path not in theirs and path in base and not configured:
             plan.entries[path] = None
             continue
-        side = ours if path in ours else theirs
+        source_only = (
+            path in theirs
+            and theirs.get(path) != base.get(path)
+            and ours.get(path) == base.get(path)
+        )
+        selected_side = theirs if source_only or path not in ours else ours
         changed: dict[str, str] = {}  # document path -> id
         current: dict[str, str] = {}  # document path -> blob sha after the merge
         for where_path, (name, doc_id) in documents.items():
             if name != collection:
                 continue
             after = plan.entries.get(where_path, ours.get(where_path))
-            if after != side.get(where_path):
+            side_entry = selected_side.get(where_path)
+            if after != side_entry or (selected_side is theirs and after != base.get(where_path)):
                 changed[where_path] = doc_id
                 if after is not None and where_path not in plan.documents:
                     current[where_path] = after.sha
         if not changed:
-            if side is theirs:
+            # Prefer a source-only derived-file change even though no document
+            # difference was found; it may contain a new projection or rebuild.
+            if selected_side is theirs:
                 plan.entries[path] = theirs[path]
+            elif path in ours:
+                plan.entries[path] = ours[path]
             continue
-        bodies = dict((yield db._read_blobs(current)))
-        bodies.update({p: plan.documents[p] for p in changed if p in plan.documents})
-        existing = (yield db._read_blobs({path: side[path].sha}))[path]
+        missing = {p: sha for p, sha in current.items() if p not in body_cache}
+        if missing:
+            body_cache.update((yield db._read_blobs(missing)))
+        bodies = {p: body_cache[p] for p in current if p in body_cache}
+        merged_bodies = {p: plan.documents[p] for p in changed if p in plan.documents}
+        body_cache.update(merged_bodies)
+        bodies.update(merged_bodies)
+        existing_path = selected_side
+        derived_sha = existing_path[path].sha
+        if derived_sha not in derived_cache:
+            derived_cache[derived_sha] = (yield db._read_blobs({path: derived_sha}))[path]
+        existing = derived_cache[derived_sha]
         changes = {doc_id: bodies.get(where_path) for where_path, doc_id in changed.items()}
         if field is not None:
             updated = apply_index(existing, collection, field, changes)
         else:
-            fields = config.manifest_fields or manifest_fields(existing)
+            fields = manifest_fields(existing)
             updated = apply_manifest(existing, collection, changes, fields)
         plan.entries[path] = _File("", BLOB_MODE, "blob")
         plan.documents[path] = updated

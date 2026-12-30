@@ -526,14 +526,17 @@ class AsyncGitDb:
         message: str,
         verify: Callable[[], Any] | None = None,
         retries: int | None = None,
+        base_commit: str | None = None,
     ) -> CommitResult:
         """Write ``puts``/``deletes`` as one commit (blobs → tree → commit → ref)."""
         self._assert_writable()
         for path, document in puts.items():
             self._validate(path, document)
-        base_commit: str | None = None
+        if base_commit is not None:
+            base_commit = str(base_commit)
         if verify is not None:
-            base_commit = await self.resolve_ref(refresh=True)
+            if base_commit is None:
+                base_commit = await self.resolve_ref(refresh=True)
             await verify()
         blobs: dict[str, str] = {}
         for path, document in puts.items():
@@ -548,7 +551,7 @@ class AsyncGitDb:
         attempts = (self.batch_retries if retries is None else max(0, int(retries))) + 1
         last_error: ConflictError | None = None
         for attempt in range(attempts):
-            if verify is None or attempt:
+            if attempt or base_commit is None:
                 base_commit = await self.resolve_ref(refresh=True)
                 if verify is not None:
                     await verify()
@@ -1429,6 +1432,14 @@ class AsyncBatch:
         path = self.db.document_path(collection, doc_id)
         if base is not None and (expected_sha is not None or expected_rev is not None or absent):
             raise ValidationError("base cannot be combined with another precondition")
+        if base is not None and path in self._expectations:
+            raise ValidationError("base cannot be combined with another precondition")
+        if (
+            base is None
+            and (expected_sha is not None or expected_rev is not None or absent)
+            and path in self._bases
+        ):
+            raise ValidationError("base cannot be combined with another precondition")
         self.db._validate(path, document)
         self._bases.pop(path, None)
         if base is not None:
@@ -1489,8 +1500,9 @@ class AsyncBatch:
         return len(self._expectations)
 
     async def _verify(self) -> None:
+        db = getattr(self, "_verify_db", self.db)
         for path, (expected_sha, expected_rev, absent) in self._expectations.items():
-            document, sha = await self.db._read(path, fresh=True)
+            document, sha = await db._read(path, fresh=True)
             if absent and sha is not None:
                 raise ConflictError(f"{path} already exists")
             if expected_sha is not None and sha != expected_sha:
@@ -1509,34 +1521,51 @@ class AsyncBatch:
         if not self._puts and not self._deletes:
             return None
         self.db._assert_writable()
-        attempts = self.db.batch_retries if self._bases else 0
-        for attempt in range(attempts + 1):
-            await self._rebase()
+        derived = any(self.db.config(collection).derived for collection in self._collections)
+        if not self._bases and not self._expectations and not derived:
+            return await self._commit_once(retries=self.db.batch_retries)
+        outer_attempts = self.db.batch_retries
+        for attempt in range(outer_attempts + 1):
+            head = await self.db.resolve_ref(refresh=True)
+            view = self.db.at(head)
+            await self._rebase(view)
+            self._verify_db = view
             try:
-                return await self._commit_once()
+                return await self._commit_once(view, head, retries=0)
             except MergeConflictError:
                 raise
             except ConflictError:
-                # A merged document changed again after it was read: merge once more.
-                if attempt >= attempts:
+                if attempt >= outer_attempts:
                     raise
         raise AssertionError("unreachable")  # pragma: no cover
 
-    async def _rebase(self) -> None:
+    async def _rebase(self, db: AsyncGitDb | None = None) -> None:
+        source = db or self.db
         for path, (base, document) in self._bases.items():
-            merged, sha = await adrive(rebase_document(self.db, path, base, document))
+            merged, sha = await adrive(rebase_document(source, path, base, document))
             self._puts[path] = merged
             collection, doc_id = self._names[path]
             self._collections[collection][doc_id] = merged
             self._expectations[path] = (sha, None, False)
 
-    async def _commit_once(self) -> str:
+    async def _commit_once(
+        self,
+        view: AsyncGitDb | None = None,
+        base_commit: str | None = None,
+        retries: int = 0,
+    ) -> str:
         puts: dict[str, Mapping[str, Any]] = dict(self._puts)
+        source = view or self.db
         for collection, changes in self._collections.items():
-            puts.update(await self.db._derived_documents(collection, changes))
+            puts.update(await source._derived_documents(collection, changes))
         verify = self._verify if self._expectations else None
         result = await self.db._commit(
-            puts, list(self._deletes), message=self.message, verify=verify
+            puts,
+            list(self._deletes),
+            message=self.message,
+            verify=verify,
+            retries=retries,
+            base_commit=base_commit,
         )
         self.discard()
         return result.sha

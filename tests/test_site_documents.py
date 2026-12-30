@@ -59,6 +59,18 @@ def test_numbers_a_browser_would_change_are_refused(literal: str) -> None:
     assert node(attempt, '{"text": "9007199254740993 \\\\", "n": 1.5}') == ""
 
 
+@pytest.mark.parametrize("literal", ["9007199254740993.0", "1e-999", "0.10000000000000001"])
+def test_lossy_decimal_numbers_are_refused(literal: str) -> None:
+    attempt = "(() => { try { D.parse(A[0]); return ''; } catch (e) { return e.message; } })()"
+    assert literal in node(attempt, f'{{"n": {literal}}}')
+
+
+@pytest.mark.parametrize("literal", ["0.1", "1.2300", "1e-7"])
+def test_decimal_numbers_that_round_trip_are_accepted(literal: str) -> None:
+    text = f'{{"n": {literal}}}'
+    assert node("D.serialize(D.parse(A[0]))", text) == dump_document(json.loads(text)).decode()
+
+
 def test_indexes_and_manifests_match_the_python_client(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(derived, "utcnow", lambda: NOW)
     documents = {f"d{number}": {"v": value} for number, value in enumerate(VALUES)}

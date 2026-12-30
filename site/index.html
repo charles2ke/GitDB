@@ -469,7 +469,11 @@
           if (sha && files.get(path) !== sha) {
             throw new Error("The document changed since you opened it. Reopen it to edit the current version.");
           }
-          path ??= GitDbDocuments.newPath(documentPaths(files), collection, id);
+          const expectedPath = GitDbDocuments.newPath(documentPaths(files), collection, id);
+          if (path && path !== expectedPath) {
+            throw new Error(`cannot tell how this repository shards its documents (see ${path})`);
+          }
+          path ??= expectedPath;
           const now = new Date().toISOString().slice(0, 19) + "Z";
           const existing = sha && body ? await readFile(files, path) : null;
           const document_ = body && GitDbDocuments.withMetadata(id, body, existing, now);
@@ -705,9 +709,9 @@
         if (mode === "insert") return;
         try {
           const opened = await openDocument(collection, id);
+          if (editing !== change) return; /* closed, or another document opened meanwhile */
           change.sha = opened.sha;
           form.text.value = GitDbDocuments.serialize(GitDbDocuments.editable(opened.document)).trimEnd();
-          if (editing !== change) return; /* closed, or another document opened meanwhile */
           form.text.readOnly = mode === "delete";
           submit.disabled = false;
           say($("#editor-status"), "", false);
@@ -719,10 +723,11 @@
 
       async function submitEditor() {
         const form = $("#editor");
-        const { mode, collection, sha } = editing;
+        const change = editing;
+        const { mode, collection, sha } = change;
         const labels = EDITOR_LABELS[mode];
-        const id = mode === "insert" ? form.document_id.value.trim() : editing.id;
-        editing.saving = true;
+        const id = mode === "insert" ? form.document_id.value.trim() : change.id;
+        change.saving = true;
         busy(form, true, labels);
         say($("#editor-status"), labels.busy, false);
         try {
@@ -734,14 +739,21 @@
           const verb = mode === "edit" ? "update" : mode;
           const message = form.message.value.trim() || `${verb} ${collection}/${saved}`;
           await commitDocument({ collection, id: saved, body, sha, message });
-          editing = null;
-          $("#editor-dialog").close();
+          if (editing === change) {
+            editing = null;
+            form.reset();
+            say($("#editor-status"), "", false);
+            busy(form, false, labels);
+            $("#editor-dialog").close();
+          }
           await refresh(collection, `${labels.done} ${collection}/${saved}.`);
         } catch (error) {
-          say($("#editor-status"), error.message, true);
+          if (editing === change) say($("#editor-status"), error.message, true);
         } finally {
-          if (editing) editing.saving = false;
-          busy(form, false, labels);
+          if (editing === change) {
+            change.saving = false;
+            busy(form, false, labels);
+          }
         }
       }
 

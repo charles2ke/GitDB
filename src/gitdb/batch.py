@@ -77,6 +77,14 @@ class Batch:
         path = self.db.document_path(collection, doc_id)
         if base is not None and (expected_sha is not None or expected_rev is not None or absent):
             raise ValidationError("base cannot be combined with another precondition")
+        if base is not None and path in self._expects:
+            raise ValidationError("base cannot be combined with another precondition")
+        if (
+            base is None
+            and (expected_sha is not None or expected_rev is not None or absent)
+            and path in self._bases
+        ):
+            raise ValidationError("base cannot be combined with another precondition")
         # Checked right away so a bad document never blocks the ones queued with it.
         self.db._validate(path, document)
         self._bases.pop(path, None)
@@ -118,6 +126,8 @@ class Batch:
     ) -> None:
         """Require a precondition for ``collection/doc_id`` before committing."""
         path = self.db.document_path(collection, doc_id)
+        if path in self._bases and (sha is not None or rev is not None or absent):
+            raise ValidationError("base cannot be combined with another precondition")
         self._record(path, collection, doc_id, sha, rev, absent)
 
     def _record(
@@ -142,51 +152,70 @@ class Batch:
         return len(self._expects)
 
     # ---------------------------------------------------------------- commit
-    def _verify(self) -> None:
+    def _verify(self, db: GitDb | None = None) -> None:
         """Check every precondition against the current branch head."""
+        source = db or self.db
         for path, expected in self._expects.items():
             label = f"{expected.collection}/{expected.doc_id}"
             if expected.rev is not None:
-                document, _ = self.db._read(path, fresh=True)
+                document, _ = source._read(path, fresh=True)
                 current = document.get("_rev") if document else None
                 if current != expected.rev:
                     raise ConflictError(
                         f"document {label} is at revision {current}, expected {expected.rev}"
                     )
                 continue
-            current_sha = self.db._sha(path, refresh=True)
+            current_sha = source._sha(path, refresh=True)
             if expected.absent and current_sha is not None:
                 raise ConflictError(f"document {label} already exists")
             if expected.sha is not None and current_sha != expected.sha:
                 raise ConflictError(f"document {label} changed concurrently")
 
-    def commit(self) -> str | None:
+    def commit(self, expected_head: str | None = None) -> str | None:
         """Write every queued operation in one commit; return the commit sha."""
         if not self._puts and not self._deletes:
             return None
         self.db._assert_writable()
-        attempts = self.db.batch_retries if self._bases else 0
-        for attempt in range(attempts + 1):
-            self._rebase()
+        derived = any(
+            self.db.config(operation.collection).derived
+            for operation in (*self._puts.values(), *self._deletes.values())
+        )
+        if not expected_head and not self._bases and not self._expects and not derived:
+            return self._commit_once(retries=self.db.batch_retries)
+        outer_attempts = self.db.batch_retries
+        for attempt in range(outer_attempts + 1):
+            head = expected_head or self.db.resolve_ref(refresh=True)
+            if expected_head is not None:
+                current = self.db.resolve_ref(refresh=True)
+                if current != expected_head:
+                    raise ConflictError("branch moved while preparing the batch")
+            view = self.db.at(head)
+            self._rebase(view)
             try:
-                return self._commit_once()
+                return self._commit_once(view, head, retries=0)
             except MergeConflictError:
                 raise
             except ConflictError:
-                # A merged document changed again after it was read: merge once more.
-                if attempt >= attempts:
+                if attempt >= outer_attempts:
                     raise
+                time.sleep(self.db.client._sleep_for(attempt, None))
         raise AssertionError("unreachable")  # pragma: no cover
 
-    def _rebase(self) -> None:
+    def _rebase(self, db: GitDb | None = None) -> None:
         """Merge every write queued with a ``base`` into what is stored now."""
+        source = db or self.db
         for path, (base, document) in self._bases.items():
-            merged, sha = drive(rebase_document(self.db, path, base, document))
+            merged, sha = drive(rebase_document(source, path, base, document))
             operation = self._puts[path]
             self._puts[path] = operation._replace(document=merged)
             self._record(path, operation.collection, operation.doc_id, sha, None, False)
 
-    def _commit_once(self) -> str:
+    def _commit_once(
+        self,
+        view: GitDb | None = None,
+        base_commit: str | None = None,
+        retries: int = 0,
+    ) -> str:
         puts: dict[str, Mapping[str, Any]] = {}
         changes: dict[str, dict[str, Mapping[str, Any] | None]] = {}
         for path, operation in self._puts.items():
@@ -196,15 +225,18 @@ class Batch:
         deletes = list(self._deletes)
         for operation in self._deletes.values():
             changes.setdefault(operation.collection, {})[operation.doc_id] = None
+        source = view or self.db
         for collection, collection_changes in changes.items():
-            if self.db.config(collection).derived:
-                puts.update(self.db._derived_documents(collection, collection_changes))
+            if source.config(collection).derived:
+                puts.update(source._derived_documents(collection, collection_changes))
 
         result = self.db._commit(
             puts,
             deletes,
             message=self.message,
-            verify=self._verify if self._expects else None,
+            verify=(lambda: self._verify(view)) if self._expects else None,
+            retries=retries,
+            base_commit=base_commit,
         )
         self._puts.clear()
         self._deletes.clear()

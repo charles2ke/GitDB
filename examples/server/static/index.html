@@ -340,9 +340,9 @@
         try {
           const query = new URLSearchParams({ collection, id });
           const opened = await api(`/api/document?${query}`);
+          if (editing !== change) return; /* closed, or another document opened meanwhile */
           change.sha = opened.sha;
           form.text.value = opened.text;
-          if (editing !== change) return; /* closed, or another document opened meanwhile */
           form.text.readOnly = mode === "delete";
           submit.disabled = false;
           say($("#editor-status"), "", false);
@@ -354,10 +354,11 @@
 
       async function submitEditor() {
         const form = $("#editor");
-        const { mode, collection, sha } = editing;
+        const change = editing;
+        const { mode, collection, sha } = change;
         const labels = EDITOR_LABELS[mode];
-        const id = mode === "insert" ? form.document_id.value.trim() : editing.id;
-        editing.saving = true;
+        const id = mode === "insert" ? form.document_id.value.trim() : change.id;
+        change.saving = true;
         busy(form, true, labels);
         say($("#editor-status"), labels.busy, false);
         try {
@@ -365,14 +366,21 @@
           const action = mode === "edit" ? "replace" : mode;
           const payload = { collection, id, sha, text: form.text.value, message: form.message.value };
           const saved = (await post(`/api/${action}`, payload)).id;
-          editing = null;
-          $("#editor-dialog").close();
+          if (editing === change) {
+            editing = null;
+            form.reset();
+            say($("#editor-status"), "", false);
+            busy(form, false, labels);
+            $("#editor-dialog").close();
+          }
           await refresh(collection, `${labels.done} ${collection}/${saved}.`);
         } catch (error) {
-          say($("#editor-status"), error.message, true);
+          if (editing === change) say($("#editor-status"), error.message, true);
         } finally {
-          if (editing) editing.saving = false;
-          busy(form, false, labels);
+          if (editing === change) {
+            change.saving = false;
+            busy(form, false, labels);
+          }
         }
       }
 

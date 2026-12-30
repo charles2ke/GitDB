@@ -57,6 +57,26 @@
     return dumps(value, "") + "\n";
   }
 
+  /** Normalize decimal notation without converting through binary floating point. */
+  function decimalValue(text) {
+    const [, sign, integer, fraction = "", exponent = "0"] =
+      /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(text);
+    let digits = `${integer}${fraction}`.replace(/^0+/, "");
+    if (!digits) return ["", "0", 0n];
+    let scale = BigInt(exponent) - BigInt(fraction.length);
+    const withoutTrailingZeroes = digits.replace(/0+$/, "");
+    scale += BigInt(digits.length - withoutTrailingZeroes.length);
+    digits = withoutTrailingZeroes;
+    return [sign, digits, scale];
+  }
+
+  function preservesNumber(token, number) {
+    if (!Number.isFinite(number)) return false;
+    const original = decimalValue(token);
+    const parsed = decimalValue(String(number));
+    return original.every((part, index) => part === parsed[index]);
+  }
+
   /**
    * Parse a JSON object, refusing numbers JavaScript cannot hold: writing the
    * file back would silently change them.
@@ -75,7 +95,9 @@
     for (const [token] of tokens) {
       if (token[0] === '"') continue;
       const number = Number(token);
-      const exact = /[.eE]/.test(token) ? Number.isFinite(number) : Number.isSafeInteger(number);
+      const exact = /[.eE]/.test(token)
+        ? preservesNumber(token, number)
+        : Number.isSafeInteger(number);
       if (!exact) {
         throw new Error(`${name} holds ${token}, which a browser would round; edit it with gitdb`);
       }

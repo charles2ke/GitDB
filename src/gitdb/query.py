@@ -334,6 +334,11 @@ def _projected(collection: Any, fields: Iterable[str]) -> Steps[list[Document] |
     manifest, _ = yield collection.db._read(collection.db.manifest_path(collection.name))
     if manifest is None:
         return None
+    fields = manifest.get("fields")
+    if not isinstance(fields, list) or not all(isinstance(field, str) for field in fields):
+        return None
+    if not wanted <= set(fields):
+        return None
     ids, documents = manifest_ids(manifest), manifest_documents(manifest)
     if wanted and not all(doc_id in documents for doc_id in ids):
         return None
