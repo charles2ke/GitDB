@@ -155,6 +155,9 @@ class AsyncGitDb:
             timeout=timeout,
             pace_requests=pace_requests,
         )
+        self._anonymous_client = (
+            self.client.client if token is None and auth is None and client is None else None
+        )
         self.cache: Cache = _make_cache(cache)
         self._collections: dict[str, AsyncCollection] = {}
         # Created per running loop: asyncio primitives bind to the first loop that
@@ -296,8 +299,24 @@ class AsyncGitDb:
         )
 
     # ------------------------------------------------------------------ reads
+    def _anonymous_public_raw(self) -> bool:
+        """Only use raw URLs for pinned views when the transport is anonymous."""
+        client = self.client.client
+        return (
+            self._anonymous_client is not None
+            and client is self._anonymous_client
+            and self.client.token is None
+            and self.client.auth is None
+            and self.client.api_url == DEFAULT_API_URL
+            and self.raw_url == DEFAULT_RAW_URL
+            and client.auth is None
+            and not client.cookies
+            and not client.headers.get("Authorization")
+            and not client.headers.get("Cookie")
+        )
+
     async def _read(self, path: str, *, fresh: bool = False) -> tuple[Document | None, str | None]:
-        if self.read_only and self.ref is None and not fresh:
+        if self.read_only and not fresh and (self.ref is None or self._anonymous_public_raw()):
             return await self._read_raw(path)
         return await self._read_contents(path)
 

@@ -158,7 +158,8 @@
     const documents = new Map(Object.entries(manifest.documents || {}));
     const ids = new Set(manifest.ids || []);
     /* For legacy manifests, only fields present in every row are known to be covered. */
-    const rows = [...ids].filter((docId) => docId !== id).map((docId) => documents.get(docId));
+    const surviving = [...ids].filter((docId) => document_ !== null || docId !== id);
+    const rows = (surviving.length ? surviving : [...ids]).map((docId) => documents.get(docId));
     const fields = Array.isArray(manifest.fields)
       ? manifest.fields
       : rows.length && rows.every(Boolean)

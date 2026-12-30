@@ -111,6 +111,41 @@ def test_legacy_manifest_projection_keeps_only_fields_covered_by_every_row() -> 
     assert actual["documents"] == expected["documents"]
 
 
+@pytest.mark.parametrize("document", [{"name": "Ada", "team": "blue"}, None])
+def test_legacy_manifest_keeps_projection_when_last_row_changes(document: Any) -> None:
+    manifest = {
+        "ids": ["ada"],
+        "documents": {"ada": {"name": "Ada", "team": "red"}},
+    }
+    expected = derived.apply_manifest(manifest, "users", {"ada": document}, ["name", "team"])
+    program = """(() => D.serialize(D.applyManifest(
+      D.parse(A[0]), "users", "ada", A[1], A[2]
+    )))()"""
+    actual = json.loads(node(program, json.dumps(manifest), document, NOW))
+    assert actual["fields"] == expected["fields"] == ["name", "team"]
+    assert actual["documents"] == expected["documents"]
+
+
+def test_legacy_manifest_projection_survives_delete_then_insert() -> None:
+    manifest = {"ids": ["ada"], "documents": {"ada": {"name": "Ada"}}}
+    program = """(() => {
+      const empty = D.applyManifest(A[0], "users", "ada", null, A[1]);
+      return D.serialize(D.applyManifest(empty, "users", "bob", { name: "Bob" }, A[1]));
+    })()"""
+    actual = json.loads(node(program, manifest, NOW))
+    assert actual["fields"] == ["name"]
+    assert actual["documents"] == {"bob": {"name": "Bob"}}
+
+
+def test_legacy_manifest_does_not_infer_fields_from_an_incomplete_row_set() -> None:
+    manifest = {"ids": ["ada", "bob"], "documents": {"ada": {"name": "Ada"}}}
+    program = """(() => D.serialize(D.applyManifest(
+      A[0], "users", "ada", { name: "Ada" }, A[1]
+    )))()"""
+    actual = json.loads(node(program, manifest, NOW))
+    assert actual["fields"] == []
+
+
 @pytest.mark.parametrize(("depth", "width"), [(0, 2), (1, 2), (2, 1), (2, 3)])
 def test_new_documents_follow_the_existing_shards(depth: int, width: int) -> None:
     paths = PathResolver("", shard_depth=depth, shard_width=width)

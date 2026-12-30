@@ -219,6 +219,9 @@ class GitDb:
             timeout=timeout,
             pace_requests=pace_requests,
         )
+        self._anonymous_session = (
+            self.client.session if token is None and auth is None and session is None else None
+        )
         self.cache: Cache = _make_cache(cache)
         self._collections: dict[str, Collection] = {}
         self._executor: ThreadPoolExecutor | None = None
@@ -401,9 +404,31 @@ class GitDb:
         )
 
     # ------------------------------------------------------------------ reads
+    def _anonymous_public_raw(self) -> bool:
+        """Only use raw URLs for pinned views when the transport is anonymous."""
+        session = self.client.session
+        return (
+            self._anonymous_session is not None
+            and session is self._anonymous_session
+            and self.client.token is None
+            and self.client.api_url == DEFAULT_API_URL
+            and self.raw_url == DEFAULT_RAW_URL
+            and session.auth is None
+            and not session.cookies
+            and not session.headers.get("Authorization")
+            and not session.headers.get("Cookie")
+            and (
+                not session.trust_env
+                or (
+                    not requests.utils.get_netrc_auth(self.client.api_url)
+                    and not requests.utils.get_netrc_auth(self.raw_url)
+                )
+            )
+        )
+
     def _read(self, path: str, *, fresh: bool = False) -> tuple[Document | None, str | None]:
         """Return ``(document, sha)`` or ``(None, None)`` when absent."""
-        if self.read_only and self.ref is None and not fresh:
+        if self.read_only and not fresh and (self.ref is None or self._anonymous_public_raw()):
             return self._read_raw(path)
         return self._read_contents(path)
 
@@ -1174,7 +1199,7 @@ class Collection:
         """Return the document, or ``None`` when it does not exist.
 
         ``fresh=True`` bypasses ``raw.githubusercontent.com`` in read-only mode
-        and reads through the API instead, which is never cached.
+        and reads through the API instead, revalidating any cached document.
         """
         document, _ = self.db._read(self.document_path(doc_id), fresh=fresh)
         return document

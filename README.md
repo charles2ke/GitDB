@@ -469,7 +469,11 @@ Views are read-only, share the HTTP session, and keep their own cache. In
 read-only mode GitDb resolves the branch to a commit sha once (`pin_ref=True`)
 and reads `raw.githubusercontent.com/{repo}/{sha}/{path}`, which is immutable
 and therefore safe to cache; pass `pin_ref=False` for the older
-branch-name behaviour, or `get(id, fresh=True)` to force a revalidated read.
+branch-name behaviour. Explicitly pinned views also use raw URLs for anonymous
+public GitHub clients; clients configured with credentials, custom sessions or
+clients, or an Enterprise API use the configured Contents API instead. A custom
+raw URL also keeps explicitly pinned reads on the Contents API.
+Use `get(id, fresh=True)` to read through the Contents API even on a pinned view.
 
 ## Indexes and manifests
 
