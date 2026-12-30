@@ -271,7 +271,8 @@ class _BaseQuery:
         if not self._conditions and not self._predicates:
             total: int = yield self._collection.count()
         else:
-            total = len((yield from self._matching((), None)))
+            stop = None if self._limit is None else self._offset + self._limit
+            total = len((yield from self._matching((), stop)))
         return len(range(total)[self._offset :][: self._limit])
 
     def _aggregate(self, columns: Mapping[str, Any]) -> Steps[list[Document]]:
