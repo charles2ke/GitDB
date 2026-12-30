@@ -26,6 +26,16 @@
     return a.length - b.length;
   }
 
+  /**
+   * A float with an integral value, such as 1.0 or -0.0. A JavaScript number
+   * cannot tell it from an integer, but Python stores and indexes them apart.
+   */
+  class IntegralFloat {
+    constructor(value) {
+      this.value = value;
+    }
+  }
+
   /** Format a number the way Python does, e.g. 1e-07 and 1e+16. */
   function dumpNumber(value) {
     const size = Math.abs(value);
@@ -39,6 +49,11 @@
    */
   function dumps(value, indent = null) {
     if (typeof value === "number") return dumpNumber(value);
+    if (value instanceof IntegralFloat) {
+      const text = dumpNumber(value.value);
+      if (text.includes("e")) return text;
+      return `${Object.is(value.value, -0) ? "-0" : text}.0`;
+    }
     if (value === null || typeof value !== "object") return JSON.stringify(value);
     const inner = indent === null ? null : indent + "  ";
     const [open, close] = Array.isArray(value) ? "[]" : "{}";
@@ -79,7 +94,8 @@
 
   /**
    * Parse a JSON object, refusing numbers JavaScript cannot hold: writing the
-   * file back would silently change them.
+   * file back would silently change them. Integral floats come back as
+   * IntegralFloat, so that serialize() writes them as floats again.
    */
   function parse(text, name = "the document") {
     let value;
@@ -91,18 +107,28 @@
     if (value === null || typeof value !== "object" || Array.isArray(value)) {
       throw new Error(`${name} must be a JSON object`);
     }
-    const tokens = text.matchAll(/"[^"\\]*(?:\\.[^"\\]*)*"|-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?/g);
-    for (const [token] of tokens) {
-      if (token[0] === '"') continue;
-      const number = Number(token);
-      const exact = /[.eE]/.test(token)
-        ? preservesNumber(token, number)
-        : Number.isSafeInteger(number);
-      if (!exact) {
-        throw new Error(`${name} holds ${token}, which a browser would round; edit it with gitdb`);
-      }
-    }
-    return value;
+    /* JSON.parse drops the notation: carry integral floats through it as marked strings. */
+    let mark = "__gitdb_float__";
+    const original = JSON.stringify(value);
+    while (original.includes(mark)) mark += "_";
+    const marked = text.replace(
+      /"[^"\\]*(?:\\.[^"\\]*)*"|-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?/g,
+      (token) => {
+        if (token[0] === '"') return token;
+        const number = Number(token);
+        const float = /[.eE]/.test(token);
+        const exact = float ? preservesNumber(token, number) : Number.isSafeInteger(number);
+        if (!exact) {
+          throw new Error(`${name} holds ${token}, which a browser would round; edit it with gitdb`);
+        }
+        return float && Number.isInteger(number) ? `"${mark}${token}"` : token;
+      },
+    );
+    return JSON.parse(marked, (key, item) =>
+      typeof item === "string" && item.startsWith(mark)
+        ? new IntegralFloat(Number(item.slice(mark.length)))
+        : item,
+    );
   }
 
   /** The part of a document people edit. */

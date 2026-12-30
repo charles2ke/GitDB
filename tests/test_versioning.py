@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import itertools
+import json
 import random
 import re
 from collections.abc import Callable, Iterator
@@ -324,6 +325,59 @@ async def test_merge_conflict_outside_the_data_directory(github: FakeGitHub, con
     assert caught.value.conflicts[0].path == "app.cfg"
     await run(db.merge("work", resolve="theirs"))
     assert github.files()["app.cfg"] == 3
+
+
+@pytest.mark.parametrize(
+    ("resolve", "selects_theirs"),
+    [("ours", False), ("theirs", True), (lambda conflict: conflict.theirs, False)],
+)
+@pytest.mark.parametrize("incoming_mode", ["100755", "120000"])
+async def test_merge_file_conflict_with_equal_shas_and_different_modes(
+    github: FakeGitHub,
+    connect: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    resolve: Any,
+    selects_theirs: bool,
+    incoming_mode: str,
+) -> None:
+    diverge(
+        github,
+        {},
+        {"app.cfg": b'"same"', "ours.txt": b"1"},
+        {"app.cfg": b'"same"', "theirs.txt": b"2"},
+    )
+    theirs_tree = github.commits[github.refs["work"]]["tree"]
+    original_get = github._tree_get
+    original_create = github._tree_create
+    written: list[dict[str, Any]] = []
+
+    def tree_get(expression: str, query: Any, headers: Any) -> Any:
+        status, response_headers, body = original_get(expression, query, headers)
+        if expression == theirs_tree and "recursive" in query:
+            payload = json.loads(body)
+            for entry in payload["tree"]:
+                if entry["path"] == "app.cfg":
+                    entry["mode"] = incoming_mode
+            body = json.dumps(payload).encode()
+        return status, response_headers, body
+
+    def tree_create(payload: Any) -> Any:
+        written.extend(payload["tree"])
+        return original_create(payload)
+
+    monkeypatch.setattr(github, "_tree_get", tree_get)
+    monkeypatch.setattr(github, "_tree_create", tree_create)
+    db = connect()
+    dry = await run(db.merge("work", dry_run=True))
+    [conflict] = dry.conflicts
+    assert conflict.path == "app.cfg"
+    assert conflict.ours == conflict.theirs
+    assert github.writes() == []
+    await run(db.merge("work", resolve=resolve))
+    changed = [entry for entry in written if entry["path"] == "app.cfg"]
+    assert [(entry["sha"], entry["mode"]) for entry in changed] == (
+        [(conflict.theirs, incoming_mode)] if selects_theirs else []
+    )
 
 
 async def test_merge_reports_a_file_that_became_a_directory(

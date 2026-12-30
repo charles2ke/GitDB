@@ -71,6 +71,54 @@ def test_decimal_numbers_that_round_trip_are_accepted(literal: str) -> None:
     assert node("D.serialize(D.parse(A[0]))", text) == dump_document(json.loads(text)).decode()
 
 
+def test_integral_floats_survive_edits_and_derived_files(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(derived, "utcnow", lambda: NOW)
+    stored = {
+        "v": 1.0,
+        "list": [1.0, 1, -0.0, 1e2, 1e22, "1.0", "__gitdb_float__1.0"],
+        "nested": {"a": [{"b": 2.0}]},
+    }
+    # What the user saves: existing values kept, an integer and a float added.
+    text = json.dumps({**stored, "int": 3, "added": 4.0})
+    body = json.loads(text)
+    fields = list(body)
+    program = """(() => {
+      const body = D.parse(D.serialize(D.editable(D.parse(A[0]))));
+      const manifest = D.applyManifest({ fields: A[1] }, "things", "d", body, A[2]);
+      return [
+        D.serialize(body),
+        D.serialize(D.parse(D.serialize(manifest))),
+        ...A[1].map((field) =>
+          D.serialize(D.applyIndex({}, "things", field, "d", body, A[2]))),
+      ];
+    })()"""
+    expected = [
+        body,
+        derived.apply_manifest({}, "things", {"d": body}, fields),
+        *(derived.build_index("things", field, {"d": body}) for field in fields),
+    ]
+    assert node(program, text, fields, NOW) == [dump_document(item).decode() for item in expected]
+
+
+def test_unrelated_edit_preserves_python_float_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(derived, "utcnow", lambda: NOW)
+    original = {"_id": "ada", "_rev": 1, "rating": 1.0, "name": "Ada"}
+    index = derived.build_index("users", "rating", {"ada": original})
+    program = """(() => {
+      const current = D.parse(A[0]);
+      const form = D.parse(D.serialize(D.editable(current)).replace("Ada", "Grace"));
+      const saved = D.withMetadata("ada", form, current, A[2]);
+      return [
+        D.serialize(saved),
+        D.serialize(D.applyIndex(D.parse(A[1]), "users", "rating", "ada", saved, A[2])),
+      ];
+    })()"""
+    document, updated = node(program, json.dumps(original), json.dumps(index), NOW)
+    assert json.loads(document)["name"] == "Grace"
+    assert '"rating": 1.0' in document
+    assert derived.lookup_index(json.loads(updated), 1.0) == ["ada"]
+
+
 def test_indexes_and_manifests_match_the_python_client(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(derived, "utcnow", lambda: NOW)
     documents = {f"d{number}": {"v": value} for number, value in enumerate(VALUES)}

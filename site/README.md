@@ -43,7 +43,7 @@ Python client, which
   edit the current version. Unrelated commits made meanwhile are kept.
 - Schemas are settings of the Python client, so the page cannot enforce them.
 - JavaScript cannot hold every number: a document with one it would round is
-  refused, and `7.0` is saved as `7`.
+  refused. Floats stay floats: `7.0` is saved and indexed as `7.0`, not `7`.
 - Editing is refused when the page cannot tell how documents are sharded, or
   when GitHub truncates the listing of a very large repository.
 

@@ -496,6 +496,9 @@ def _settle_file(
     if resolve is None:
         conflicts.append(conflict)
         return
+    if resolve == "theirs":
+        entries[conflict.path] = files[2]
+        return
     value = resolve_conflict(conflict, resolve)
     if value == conflict.ours:
         return

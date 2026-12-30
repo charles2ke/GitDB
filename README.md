@@ -622,6 +622,10 @@ function that returns the value to keep to settle clashes, and `dry_run=True` to
 only see what would happen. Index and manifest files are recomputed for the
 merged data, for the indexes and manifests found in the repository.
 
+For non-document file conflicts, a resolver function receives blob SHAs. If both
+sides have the same SHA but different modes, returning that SHA selects ours;
+use `resolve="theirs"` to select the incoming file and its mode.
+
 The same merge is available for concurrent writes:
 
 ```python
