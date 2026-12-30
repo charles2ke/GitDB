@@ -647,9 +647,12 @@
         const collection = form.collection.value.trim();
         const field = form.field.value.trim();
         const limit = boundedLimit(form.limit.value);
-        if (!collection) return;
         if (querying) {
           queryQueued = true;
+          return;
+        }
+        if (!collection) {
+          busy(form, false, { idle: "Run query", busy: "Running..." });
           return;
         }
         querying = true;

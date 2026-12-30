@@ -580,6 +580,93 @@ def test_browser_editor_ignores_stale_work_and_isolates_new_edits(page: str, mod
     _run_browser_harness(page, mode, functions)
 
 
+@pytest.mark.parametrize("page", ["site/index.html", "examples/server/static/index.html"])
+def test_browser_query_reruns_after_an_active_query(page: str) -> None:
+    if NODE is None:
+        pytest.skip("needs Node.js")
+    function = _browser_functions(
+        page,
+        ("let queryQueued = false;", "/** The change being made in the editor dialog. */"),
+    )[0]
+    program = r"""
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const input = JSON.parse(fs.readFileSync(0, "utf8"));
+const deferred = () => {
+  let resolve;
+  const promise = new Promise((done) => { resolve = done; });
+  return { promise, resolve };
+};
+const queryForm = {
+  collection: { value: "users" },
+  field: { value: "name" },
+  value: { value: "Ada" },
+  limit: { value: "10" },
+  querySelectorAll: () => [],
+};
+const classList = { add() {}, remove() {}, contains: () => false };
+const elements = {
+  "#query": queryForm,
+  "#query-status": { classList, textContent: "" },
+  "#query-empty": { classList, textContent: "" },
+  "#collections": { children: [] },
+  "#results": { replaceChildren() {} },
+};
+const $ = (selector) => elements[selector];
+const requests = [];
+const request = () => {
+  const item = deferred();
+  requests.push(item);
+  return item.promise;
+};
+const rendered = [];
+let isBusy = false;
+const busy = (_form, value) => { isBusy = value; };
+const say = (element, text) => { element.textContent = text; };
+const run = new Function(
+  "$", "boundedLimit", "findBy", "readDocuments", "listEntries", "post",
+  "columnsOf", "showResults", "busy", "say",
+  `let querying = false; ${input.function}; return runQuery;`,
+)(
+  $, () => 10, request, async () => [], async () => [], request,
+  (documents) => documents.length ? ["name"] : [],
+  (...args) => rendered.push(args), busy, say,
+);
+(async () => {
+  const first = run();
+  await Promise.resolve();
+  assert.equal(requests.length, 1);
+  await run();
+  assert.equal(requests.length, 1);
+  requests[0].resolve(input.server
+    ? { columns: ["name"], documents: [{ _id: "ada", name: "Ada" }], collection: "users" }
+    : [{ _id: "ada", name: "Ada" }]);
+  await new Promise(setImmediate);
+  assert.equal(requests.length, 2);
+  requests[1].resolve(input.server
+    ? { columns: ["name"], documents: [{ _id: "ada", name: "Ada" }], collection: "users" }
+    : [{ _id: "ada", name: "Ada" }]);
+  await first;
+  assert.equal(rendered.length, 2);
+  assert.equal(isBusy, false);
+})().catch((error) => { console.error(error); process.exitCode = 1; });
+"""
+    done = subprocess.run(
+        [str(NODE), "-e", program],
+        input=json.dumps(
+            {
+                "function": function,
+                "server": page.startswith("examples/"),
+            }
+        ),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+
+
 def test_hosted_writes_validate_existing_ambiguous_layouts() -> None:
     functions = _browser_functions(
         "site/index.html",

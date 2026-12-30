@@ -278,6 +278,10 @@
           queryQueued = true;
           return;
         }
+        if (!form.collection.value.trim()) {
+          busy(form, false, { idle: "Run query", busy: "Running..." });
+          return;
+        }
         querying = true;
         busy(form, true, { idle: "Run query", busy: "Running..." });
         empty.classList.add("hidden");
