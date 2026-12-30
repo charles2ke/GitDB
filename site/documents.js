@@ -179,6 +179,9 @@
    * to the data root): sharding is a client setting that is not stored.
    */
   function newPath(paths, collection, id) {
+    if (!paths.length) {
+      throw new Error("cannot tell how this repository shards its documents; create a document with your configured GitDb client first");
+    }
     const parsed = paths.map((path) => {
       const parts = path.split("/");
       return { path, directories: parts.slice(1, -1), id: parts.at(-1).slice(0, -5) };
