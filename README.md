@@ -1,5 +1,7 @@
 # GitDb
 
+[![Sponsor](https://img.shields.io/badge/Sponsor-charles2ke-ea4aaa?logo=githubsponsors)](https://github.com/sponsors/charles2ke)
+
 [![CI](https://github.com/charles2ke/GitDb/actions/workflows/ci.yml/badge.svg)](https://github.com/charles2ke/GitDb/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
