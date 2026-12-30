@@ -1537,6 +1537,7 @@ class AsyncBatch:
             except ConflictError:
                 if attempt >= outer_attempts:
                     raise
+                await asyncio.sleep(self.db.client._sleep_for(attempt))
         raise AssertionError("unreachable")  # pragma: no cover
 
     async def _rebase(self, db: AsyncGitDb | None = None) -> None:
