@@ -95,6 +95,22 @@ def test_indexes_and_manifests_match_the_python_client(monkeypatch: pytest.Monke
     assert node(program, steps, NOW) == expected
 
 
+def test_legacy_manifest_projection_keeps_only_fields_covered_by_every_row() -> None:
+    manifest = {
+        "ids": ["ada", "bob"],
+        "documents": {"ada": {"name": "Ada", "team": "red"}, "bob": {"name": "Bob"}},
+    }
+    expected = derived.apply_manifest(
+        manifest, "users", {"ada": {"name": "Ada", "team": "blue"}}, ["name", "team"]
+    )
+    program = """(() => D.serialize(D.applyManifest(
+      D.parse(A[0]), "users", "ada", { name: "Ada", team: "blue" }, A[1]
+    )))()"""
+    actual = json.loads(node(program, json.dumps(manifest), NOW))
+    assert actual["fields"] == expected["fields"] == ["name"]
+    assert actual["documents"] == expected["documents"]
+
+
 @pytest.mark.parametrize(("depth", "width"), [(0, 2), (1, 2), (2, 1), (2, 3)])
 def test_new_documents_follow_the_existing_shards(depth: int, width: int) -> None:
     paths = PathResolver("", shard_depth=depth, shard_width=width)

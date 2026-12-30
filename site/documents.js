@@ -156,11 +156,16 @@
   /** Return a manifest file with one document changed (null deletes it). */
   function applyManifest(manifest, collection, id, document_, now) {
     const documents = new Map(Object.entries(manifest.documents || {}));
-    /* Manifests from before the fields were recorded: go by what the rows have. */
+    const ids = new Set(manifest.ids || []);
+    /* For legacy manifests, only fields present in every row are known to be covered. */
+    const rows = [...ids].filter((docId) => docId !== id).map((docId) => documents.get(docId));
     const fields = Array.isArray(manifest.fields)
       ? manifest.fields
-      : [...new Set([...documents.values()].flatMap(Object.keys))].sort(compare);
-    const ids = new Set(manifest.ids || []);
+      : rows.length && rows.every(Boolean)
+        ? Object.keys(rows[0])
+            .filter((field) => rows.every((row) => Object.hasOwn(row, field)))
+            .sort(compare)
+        : [];
     ids.delete(id);
     documents.delete(id);
     if (document_ !== null) {

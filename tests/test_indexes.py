@@ -23,7 +23,6 @@ from gitdb.derived import (
 )
 from tests.conftest import (
     API,
-    RAW,
     REPO,
     blob_url,
     contents_payload,
@@ -196,6 +195,39 @@ def test_manifest_tracks_ids_and_projections() -> None:
     manifest = apply_manifest(manifest, "users", {"ada": None}, ["name"])
     assert manifest_ids(manifest) == []
     assert manifest["count"] == 0
+
+
+def test_manifest_projection_does_not_expand_without_rebuilding_existing_rows() -> None:
+    manifest = apply_manifest(
+        {}, "users", {"ada": {"name": "Ada", "team": "red"}, "bob": {"name": "Bob"}}, ["name"]
+    )
+
+    updated = apply_manifest(
+        manifest,
+        "users",
+        {"ada": {"name": "Ada", "team": "blue"}},
+        [
+            "name",
+            "team",
+        ],
+    )
+
+    assert updated["fields"] == ["name"]
+    assert manifest_documents(updated) == {"ada": {"name": "Ada"}, "bob": {"name": "Bob"}}
+
+
+def test_legacy_manifest_projection_uses_fields_covered_by_every_row() -> None:
+    manifest = {
+        "ids": ["ada", "bob"],
+        "documents": {"ada": {"name": "Ada", "team": "red"}, "bob": {"name": "Bob"}},
+    }
+
+    updated = apply_manifest(
+        manifest, "users", {"ada": {"name": "Ada", "team": "blue"}}, ["name", "team"]
+    )
+
+    assert updated["fields"] == ["name"]
+    assert manifest_documents(updated) == {"ada": {"name": "Ada"}, "bob": {"name": "Bob"}}
 
 
 # ------------------------------------------------------------------- behaviour
@@ -462,15 +494,17 @@ def test_manifest_backs_list_and_count() -> None:
 @responses.activate
 def test_historical_query_falls_back_when_manifest_lacks_requested_field() -> None:
     revision = "a" * 40
-    manifest_url = f"{RAW}/{REPO}/{revision}/{MANIFEST_PATH}"
     manifest = apply_manifest({}, "users", {"ada": {"name": "Ada"}}, ["name"])
-    responses.add(responses.GET, manifest_url, json=manifest, status=200)
-    responses.add(responses.GET, manifest_url, json=manifest, status=200)
+    responses.add(
+        responses.GET, contents_url(MANIFEST_PATH), json=contents_payload(MANIFEST_PATH, manifest)
+    )
+    responses.add(
+        responses.GET, contents_url(MANIFEST_PATH), json=contents_payload(MANIFEST_PATH, manifest)
+    )
     responses.add(
         responses.GET,
-        f"{RAW}/{REPO}/{revision}/data/users/ada.json",
-        json={"_id": "ada", "name": "Ada", "team": "core"},
-        status=200,
+        contents_url("data/users/ada.json"),
+        json=contents_payload("data/users/ada.json", {"_id": "ada", "name": "Ada", "team": "core"}),
     )
 
     users = GitDb(REPO, token="t", manifests={"users": ["name", "team"]})
@@ -497,20 +531,22 @@ def test_historical_query_falls_back_without_valid_recorded_fields(
     recorded_fields: Any,
 ) -> None:
     revision = "b" * 40
-    manifest_url = f"{RAW}/{REPO}/{revision}/{MANIFEST_PATH}"
     manifest: dict[str, Any] = {
         "ids": ["ada"],
         "documents": {"ada": {"name": "Ada", "team": "core"}},
     }
     if recorded_fields is not None:
         manifest["fields"] = recorded_fields
-    responses.add(responses.GET, manifest_url, json=manifest, status=200)
-    responses.add(responses.GET, manifest_url, json=manifest, status=200)
+    responses.add(
+        responses.GET, contents_url(MANIFEST_PATH), json=contents_payload(MANIFEST_PATH, manifest)
+    )
+    responses.add(
+        responses.GET, contents_url(MANIFEST_PATH), json=contents_payload(MANIFEST_PATH, manifest)
+    )
     responses.add(
         responses.GET,
-        f"{RAW}/{REPO}/{revision}/data/users/ada.json",
-        json={"_id": "ada", "name": "Ada", "team": "core"},
-        status=200,
+        contents_url("data/users/ada.json"),
+        json=contents_payload("data/users/ada.json", {"_id": "ada", "name": "Ada", "team": "core"}),
     )
 
     users = GitDb(REPO, token="t", manifests={"users": ["name", "team"]})
@@ -583,7 +619,7 @@ def test_batched_writes_update_derived_files_once() -> None:
     db = indexed_db()
     responses.add(
         responses.GET,
-        f"{RAW}/{REPO}/commit0/{INDEX_PATH}",
+        contents_url(INDEX_PATH),
         json={"message": "Not Found"},
         status=404,
     )

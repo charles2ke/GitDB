@@ -285,6 +285,7 @@ class _BaseQuery:
             raise ValidationError(f"column names clash with group fields: {', '.join(clash)}")
         needed = {*self._groups, *(field for _, field in specs.values() if field is not None)}
         documents = yield from self._matching(needed, None)
+
         def group_key(value: Any) -> Any:
             if isinstance(value, Mapping):
                 return "object", tuple(

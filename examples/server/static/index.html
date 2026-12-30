@@ -267,12 +267,17 @@
         }
       }
 
+      let queryQueued = false;
+
       async function runQuery() {
         const form = $("#query");
         const status = $("#query-status");
         const empty = $("#query-empty");
         const field = form.field.value.trim();
-        if (querying) return;
+        if (querying) {
+          queryQueued = true;
+          return;
+        }
         querying = true;
         busy(form, true, { idle: "Run query", busy: "Running..." });
         empty.classList.add("hidden");
@@ -306,7 +311,12 @@
           say(status, error.message, true);
         } finally {
           querying = false;
-          busy(form, false, { idle: "Run query", busy: "Running..." });
+          if (queryQueued) {
+            queryQueued = false;
+            await runQuery();
+          } else {
+            busy(form, false, { idle: "Run query", busy: "Running..." });
+          }
         }
       }
 

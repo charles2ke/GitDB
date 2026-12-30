@@ -168,11 +168,34 @@ def test_at_pins_reads_to_a_commit(db: GitDb) -> None:
     pinned = db.at("commit7")
     assert pinned.read_only is True
     responses.add(
-        responses.GET, f"{RAW}/{REPO}/commit7/{ADA}", json={"_id": "ada", "name": "old"}, status=200
+        responses.GET,
+        contents_url(ADA),
+        json=contents_payload(ADA, {"_id": "ada", "name": "old"}),
+        status=200,
     )
     assert pinned.collection("users").get("ada")["name"] == "old"
+    assert responses.calls[0].request.params == {"ref": "commit7"}
+    assert RAW not in responses.calls[0].request.url
     with pytest.raises(ValidationError):
         db.at("")
+
+
+@responses.activate
+def test_enterprise_pinned_reads_stay_on_the_configured_api() -> None:
+    api_url = "https://github.example.com/api/v3"
+    db = GitDb(REPO, token="test-token", api_url=api_url).at("commit7")
+    endpoint = f"{api_url}/repos/{REPO}/contents/{ADA}"
+    responses.add(
+        responses.GET,
+        endpoint,
+        json=contents_payload(ADA, {"_id": "ada", "name": "old"}),
+        status=200,
+    )
+    assert db.collection("users").get("ada")["name"] == "old"
+    request = responses.calls[0].request
+    assert request.url == f"{endpoint}?ref=commit7"
+    assert request.params == {"ref": "commit7"}
+    assert request.headers.get("Authorization")
 
 
 @responses.activate
@@ -199,7 +222,10 @@ def test_a_view_does_not_reuse_the_parent_cache(db: GitDb) -> None:
     )
     assert db.collection("users").get("ada")["name"] == "head"
     responses.add(
-        responses.GET, f"{RAW}/{REPO}/commit7/{ADA}", json={"_id": "ada", "name": "old"}, status=200
+        responses.GET,
+        contents_url(ADA),
+        json=contents_payload(ADA, {"_id": "ada", "name": "old"}),
+        status=200,
     )
     assert db.at("commit7").collection("users").get("ada")["name"] == "old"
 

@@ -297,7 +297,7 @@ class AsyncGitDb:
 
     # ------------------------------------------------------------------ reads
     async def _read(self, path: str, *, fresh: bool = False) -> tuple[Document | None, str | None]:
-        if self.read_only and not fresh:
+        if self.read_only and self.ref is None and not fresh:
             return await self._read_raw(path)
         return await self._read_contents(path)
 

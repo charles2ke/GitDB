@@ -403,7 +403,7 @@ class GitDb:
     # ------------------------------------------------------------------ reads
     def _read(self, path: str, *, fresh: bool = False) -> tuple[Document | None, str | None]:
         """Return ``(document, sha)`` or ``(None, None)`` when absent."""
-        if self.read_only and not fresh:
+        if self.read_only and self.ref is None and not fresh:
             return self._read_raw(path)
         return self._read_contents(path)
 

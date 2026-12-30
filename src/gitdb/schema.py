@@ -24,9 +24,7 @@ _TYPES: dict[str, Callable[[Any], bool]] = {
     "string": lambda value: isinstance(value, str),
     "boolean": lambda value: isinstance(value, bool),
     "null": lambda value: value is None,
-    "number": lambda value: _is_number(value) and (
-        isinstance(value, int) or math.isfinite(value)
-    ),
+    "number": lambda value: _is_number(value) and (isinstance(value, int) or math.isfinite(value)),
     "integer": lambda value: (
         _is_number(value) and (isinstance(value, int) or float(value).is_integer())
     ),

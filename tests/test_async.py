@@ -345,10 +345,24 @@ async def test_at_and_snapshot_pin_reads(db: AsyncGitDb) -> None:
     )
     snapshot = await db.snapshot()
     assert snapshot.ref == "commit9"
-    respx.get(f"{RAW}/{REPO}/commit1/{ADA}").mock(
-        return_value=json_response({"_id": "ada", "name": "old"})
+    respx.get(f"{CONTENTS}/{ADA}").mock(
+        return_value=json_response(contents_payload(ADA, {"_id": "ada", "name": "old"}))
     )
     assert (await db.at("commit1").collection("users").get("ada"))["name"] == "old"
+
+
+@respx.mock
+async def test_enterprise_pinned_reads_stay_on_the_configured_api() -> None:
+    api_url = "https://github.example.com/api/v3"
+    db = AsyncGitDb(REPO, token="test-token", api_url=api_url).at("commit1")
+    endpoint = f"{api_url}/repos/{REPO}/contents/{ADA}"
+    respx.get(endpoint).mock(
+        return_value=json_response(contents_payload(ADA, {"_id": "ada", "name": "old"}))
+    )
+    assert (await db.collection("users").get("ada"))["name"] == "old"
+    request = respx.calls[0].request
+    assert str(request.url) == f"{endpoint}?ref=commit1"
+    assert request.headers.get("Authorization")
 
 
 @respx.mock
@@ -591,7 +605,7 @@ async def test_transaction_keeps_the_work_branch_when_publishing_conflicts(
 @respx.mock
 async def test_indexed_writes_update_the_index_in_the_same_commit() -> None:
     db = AsyncGitDb(REPO, token="t", indexes={"users": ["email"]})
-    respx.get(f"{RAW}/{REPO}/commit0/data/_index/users/email.json").mock(
+    respx.get(f"{CONTENTS}/data/_index/users/email.json").mock(
         return_value=json_response({"message": "Not Found"}, 404)
     )
     register_commit_endpoints(respx, ["blobIndex", "blobDoc"])

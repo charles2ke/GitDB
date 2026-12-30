@@ -372,6 +372,20 @@ def apply_manifest(
     """Return ``manifest`` with ``changes`` applied (``None`` document means delete)."""
     ids = set(manifest_ids(manifest))
     projected = dict(manifest_documents(manifest))
+    surviving_ids = ids.difference(
+        doc_id for doc_id, document in changes.items() if document is None
+    )
+    fields = list(fields)
+    if surviving_ids:
+        recorded_fields = manifest.get("fields")
+        if isinstance(recorded_fields, list):
+            covered_fields = set(recorded_fields)
+        else:
+            rows = manifest_documents(manifest)
+            covered_fields = set.intersection(
+                *(set(rows.get(doc_id, {})) for doc_id in surviving_ids)
+            )
+        fields = [field for field in fields if field in covered_fields]
     for doc_id, document in changes.items():
         if document is None:
             ids.discard(doc_id)
