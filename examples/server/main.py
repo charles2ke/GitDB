@@ -17,7 +17,6 @@ import secrets
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NoReturn, TypeVar
-from urllib.parse import quote
 
 from fastapi import Body, Cookie, Depends, FastAPI, Header, HTTPException, Response
 
@@ -160,19 +159,32 @@ def _editable(db: GitDb, collection: str, head: str) -> tuple[GitDb, dict[str, s
     Shards, indexes and manifests are settings of whoever wrote the data, so they
     are read back from the repository: a write that missed one would leave it stale.
     """
-    expression = quote(f"{head}:{db.root}", safe="")
-    response = db.client.request(
-        "GET",
-        f"/repos/{db.repo}/git/trees/{expression}",
-        params={"recursive": "1"},
-        allow_404=True,
-    )
-    payload = response.json() if response.status_code != 404 else {}
-    if payload.get("truncated"):
-        raise HTTPException(status_code=409, detail="the repository is too large to edit here")
+    tree = db.client.get_json(f"/repos/{db.repo}/git/commits/{head}")["tree"]["sha"]
+
+    def listing(sha: str, *, recursive: bool = False) -> Mapping[str, Any]:
+        response = db.client.request(
+            "GET",
+            f"/repos/{db.repo}/git/trees/{sha}",
+            params={"recursive": "1"} if recursive else None,
+        )
+        result: Mapping[str, Any] = response.json()
+        if result.get("truncated"):
+            raise HTTPException(status_code=409, detail="the repository is too large to edit here")
+        return result
+
+    missing = False
+    for component in db.root.split("/") if db.root else ():
+        entry = next((item for item in listing(tree)["tree"] if item["path"] == component), None)
+        if entry is None:
+            missing = True
+            break
+        if entry["type"] != "tree":
+            raise HTTPException(status_code=409, detail="the data root is not a directory")
+        tree = entry["sha"]
+    payload = {"tree": []} if missing else listing(tree, recursive=True)
     blobs = {
         str(entry["path"]): str(entry["sha"])
-        for entry in payload.get("tree", [])
+        for entry in payload["tree"]
         if entry["type"] == "blob" and str(entry["path"]).endswith(".json")
     }
     documents = [path for path in blobs if "/" in path and not path.startswith("_")]

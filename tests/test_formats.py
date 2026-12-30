@@ -87,3 +87,9 @@ def test_from_json_rejects_anything_else(raw: bytes) -> None:
 def test_from_csv_rejects_malformed_rows(raw: bytes) -> None:
     with pytest.raises(ValidationError):
         list(from_csv(io.BytesIO(raw), convert={"a": int}))
+
+
+def test_from_csv_rejects_missing_cells_but_allows_empty_cells() -> None:
+    with pytest.raises(ValidationError, match="too few cells"):
+        list(from_csv(io.BytesIO(b"a,b\nx\n")))
+    assert list(from_csv(io.BytesIO(b"a,b\nx,\n"))) == [{"a": "x"}]

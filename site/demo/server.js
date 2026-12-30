@@ -12,7 +12,7 @@
  *     file       the raw file with "Accept: application/vnd.github.raw",
  *                otherwise the JSON envelope with base64 content
  *   GET   /git/ref/heads/{branch}           the commit the branch points at
- *   GET   /git/trees/{commit}:{path}        every file below a directory
+ *   GET   /git/trees/{sha}?recursive=1     entries in a tree
  *   GET   /git/commits/{sha}               the tree of a commit
  *   GET   /git/blobs/{sha}                  the raw file
  *   POST  /git/trees, POST /git/commits, PATCH /git/refs/heads/{branch}
@@ -134,15 +134,24 @@
     return reply(200, { name, path, type: "file", size, sha, encoding: "base64", content: base64(text) });
   }
 
-  function readTree(repository, expression) {
-    const [commit, directory = ""] = expression.split(":");
-    const files = repository.trees.get(repository.commits.get(commit)?.tree);
+  function readTree(repository, sha, recursive) {
+    const files = repository.trees.get(sha);
     if (!files) return notFound();
-    const prefix = directory && `${directory}/`;
-    const tree = [...files]
-      .filter(([path]) => path.startsWith(prefix))
-      .map(([path, sha]) => ({ path: path.slice(prefix.length), mode: "100644", type: "blob", sha }));
-    return tree.length ? reply(200, { sha: newSha(), tree, truncated: false }) : notFound();
+    const tree = [];
+    const directories = new Map();
+    for (const [path, blob] of files) {
+      const [name, ...rest] = path.split("/");
+      if (recursive || !rest.length) {
+        tree.push({ path, mode: "100644", type: "blob", sha: blob });
+      } else {
+        if (!directories.has(name)) directories.set(name, new Map());
+        directories.get(name).set(rest.join("/"), blob);
+      }
+    }
+    for (const [name, contents] of directories) {
+      tree.push({ path: name, mode: "040000", type: "tree", sha: addTo(repository.trees, contents) });
+    }
+    return reply(200, { sha, tree, truncated: false });
   }
 
   function createTree(repository, { base_tree: base, tree }) {
@@ -189,7 +198,7 @@
           ? reply(200, { sha: name, tree: { sha: commits.get(name).tree } })
           : notFound();
       case "GET git/trees":
-        return readTree(repository, name);
+        return readTree(repository, name, url.searchParams.has("recursive"));
       case "GET git/blobs":
         return blobs.has(name) ? reply(200, blobs.get(name), "text/plain; charset=utf-8") : notFound();
       case "POST git/trees":

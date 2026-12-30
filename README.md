@@ -778,9 +778,10 @@ users.import_records(from_json("users.json"))  # a JSON array or JSON Lines
 ```
 
 In a CSV file, values that are not strings are written as JSON text, and empty
-cells are left out on import. Text is exported unchanged, so a value starting
-with `=` can run as a formula when the file is opened in a spreadsheet: check
-exports of data you do not trust.
+cells are left out on import. Rows with a different number of cells than the
+header are rejected. Text is exported unchanged, so a value starting with `=`
+can run as a formula when the file is opened in a spreadsheet: check exports of
+data you do not trust.
 
 ## Maintenance operations
 

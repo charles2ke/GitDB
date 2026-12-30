@@ -143,6 +143,79 @@ def edit(client: TestClient, action: str, **payload: Any) -> Any:
     return client.post(f"/api/{action}", json={"collection": "users", **payload})
 
 
+@pytest.mark.parametrize("root", ["", "data", "nested/data"])
+def test_edit_discovery_walks_pinned_trees(github: FakeGitHub, root: str) -> None:
+    path = "/".join(part for part in (root, "users/ada.json") if part)
+    old_head = github.commit({path: {"name": "old"}})
+    old_sha = github.trees[github.commits[old_head]["tree"]][path]
+    original = github._tree_get
+
+    def tree_get(sha: str, query: Any, headers: Any) -> Any:
+        assert sha in github.trees  # no commit:path expressions
+        return original(sha, query, headers)
+
+    github._tree_get = tree_get  # type: ignore[method-assign]
+
+    def race(method: str, request_path: str) -> None:
+        if method == "GET" and "/git/trees/" in request_path:
+            github.before = None
+            github.commit({path: {"name": "new"}})
+
+    github.before = race
+    with GitDb(repo=REPO, token="t0ken", root=root) as db:
+        _, files = SERVER._editable(db, "users", old_head)
+    assert files[path] == old_sha
+    assert github.refs["main"] != old_head
+
+
+@pytest.mark.parametrize("root", ["data", "nested/missing"])
+def test_edit_discovery_allows_missing_root(github: FakeGitHub, root: str) -> None:
+    head = github.commit({"nested/other.json": {}})
+    with GitDb(repo=REPO, token="t0ken", root=root) as db:
+        _, files = SERVER._editable(db, "users", head)
+    assert files == {}
+
+
+@pytest.mark.parametrize("truncated_at", [1, 2, 3])
+def test_edit_discovery_rejects_truncated_tree(
+    github: FakeGitHub, client: TestClient, truncated_at: int
+) -> None:
+    github.commit({"nested/data/users/ada.json": {}})
+    assert client.post("/api/login", json={**CREDENTIALS, "root": "nested/data"}).status_code == 200
+    original = github._tree_get
+    calls = 0
+
+    def tree_get(sha: str, query: Any, headers: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        status, response_headers, body = original(sha, query, headers)
+        payload = json.loads(body)
+        if calls == truncated_at:
+            payload["truncated"] = True
+        return status, response_headers, json.dumps(payload).encode()
+
+    github._tree_get = tree_get  # type: ignore[method-assign]
+    response = edit(client, "insert", id="bob", text="{}")
+    assert response.status_code == 409
+    assert github.writes() == []
+
+
+def test_edit_discovery_rejects_root_that_is_a_file(github: FakeGitHub, client: TestClient) -> None:
+    sign_in(client)
+    github.commit({"data": {}})
+    response = edit(client, "insert", id="bob", text="{}")
+    assert response.status_code == 409
+    assert github.writes() == []
+
+
+def test_edit_discovery_rejects_missing_tree_object(github: FakeGitHub, client: TestClient) -> None:
+    sign_in(client)
+    github._tree_get = lambda _sha, _query, _headers: github._missing()  # type: ignore[method-assign]
+    response = edit(client, "insert", id="bob", text="{}")
+    assert response.status_code == 404
+    assert github.writes() == []
+
+
 def test_edits_round_trip_with_metadata_and_messages(
     github: FakeGitHub, client: TestClient
 ) -> None:
@@ -673,3 +746,122 @@ def test_hosted_writes_validate_existing_ambiguous_layouts() -> None:
         ("async function commitDocument(", "/** Union of the document keys"),
     )
     _run_browser_harness("site/index.html", "layout", functions)
+
+
+def test_hosted_discovery_walks_pinned_trees_and_fails_closed() -> None:
+    if NODE is None:
+        pytest.skip("needs Node.js")
+    function = _browser_functions(
+        "site/index.html", ("function repoPath(", "async function readFile(")
+    )[0]
+    program = r"""
+const assert = require("node:assert/strict");
+const input = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+const session = { repo: "owner/repo", branch: "main", root: "nested/data" };
+let head = "old";
+let treeCalls = 0;
+let truncate = 0;
+let failTree = false;
+let firstEntry = { path: "nested", type: "tree", sha: "nested-tree" };
+const requests = [];
+const github = async (path) => {
+  requests.push(path);
+  if (path.endsWith("/ref/heads/main")) return { object: { sha: head } };
+  if (path.endsWith("/commits/old")) return { tree: { sha: "root-tree" } };
+  if (!path.includes("/trees/")) throw new Error(`unexpected ${path}`);
+  treeCalls++;
+  head = "new";
+  if (failTree) throw new Error("tree unavailable");
+  const name = path.split("/trees/")[1];
+  const entries = {
+    "root-tree": [firstEntry],
+    "nested-tree": [{ path: "data", type: "tree", sha: "data-tree" }],
+    "data-tree?recursive=1": [{ path: "users/ada.json", type: "blob", sha: "old-blob" }],
+    "root-tree?recursive=1": [{ path: "users/ada.json", type: "blob", sha: "root-blob" }],
+  };
+  assert.ok(Object.hasOwn(entries, name), `unexpected tree ${name}`);
+  return { tree: entries[name].filter(Boolean), truncated: treeCalls === truncate };
+};
+const readHead = new Function("session", "github", `${input.function}; return readHead;`)(
+  session, github,
+);
+const reset = () => { head = "old"; treeCalls = 0; requests.length = 0; };
+(async () => {
+  const pinned = await readHead();
+  assert.equal(pinned.head, "old");
+  assert.equal(pinned.files.get("users/ada.json"), "old-blob");
+  assert.deepEqual(requests.map((path) => path.split("/git/")[1]), [
+    "ref/heads/main", "commits/old", "trees/root-tree", "trees/nested-tree",
+    "trees/data-tree?recursive=1",
+  ]);
+  for (const point of [1, 2, 3]) {
+    reset(); truncate = point;
+    await assert.rejects(readHead(), /too large/);
+  }
+  reset(); truncate = 0; session.root = "";
+  assert.equal((await readHead()).files.get("users/ada.json"), "root-blob");
+  reset(); session.root = "nested/data"; firstEntry = null;
+  assert.equal((await readHead()).files.size, 0);
+  reset(); firstEntry = { path: "nested", type: "blob", sha: "blob" };
+  await assert.rejects(readHead(), /not a directory/);
+  reset(); failTree = true;
+  await assert.rejects(readHead(), /tree unavailable/);
+})().catch((error) => { console.error(error); process.exitCode = 1; });
+"""
+    done = subprocess.run(
+        [str(NODE), "-e", program],
+        input=json.dumps({"function": function}),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+
+
+def test_hosted_discovery_works_with_demo_tree_api() -> None:
+    if NODE is None:
+        pytest.skip("needs Node.js")
+    function = _browser_functions(
+        "site/index.html", ("function repoPath(", "async function readFile(")
+    )[0]
+    program = r"""
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const input = JSON.parse(fs.readFileSync(0, "utf8"));
+global.window = {};
+global.document = { currentScript: { src: "https://example.com/demo/server.js" } };
+global.crypto = require("node:crypto").webcrypto;
+global.fetch = async () => ({ ok: true, json: async () => input.snapshot });
+require(input.demo);
+(async () => {
+  const session = await window.GitDbDemo.open();
+  const github = async (path) => {
+    const response = await window.GitDbDemo.fetch(`https://api.github.com${path}`);
+    assert.equal(response.status, 200, path);
+    return response.json();
+  };
+  const readHead = new Function("session", "github", `${input.function}; return readHead;`)(
+    session, github,
+  );
+  const { files } = await readHead();
+  for (const path of Object.keys(input.snapshot.files)) {
+    assert.ok(files.has(path.slice(session.root.length + 1)), path);
+  }
+})().catch((error) => { console.error(error); process.exitCode = 1; });
+"""
+    done = subprocess.run(
+        [str(NODE), "-e", program],
+        input=json.dumps(
+            {
+                "function": function,
+                "demo": str(ROOT / "site" / "demo" / "server.js"),
+                "snapshot": json.loads((ROOT / "site" / "demo" / "repository.json").read_text()),
+            }
+        ),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr

@@ -305,6 +305,7 @@
           "X-GitHub-Api-Version": "2022-11-28",
         };
         if (session.token) headers.Authorization = "Bearer " + session.token;
+        if (body !== undefined) headers["Content-Type"] = "application/json";
         const url = `https://api.github.com${path}`;
         /* The demo sends the same requests to the demo server inside this page. */
         const options = { method, headers };
@@ -423,12 +424,19 @@
       /** The latest commit and every file below the data root: relative path -> blob sha. */
       async function readHead() {
         const head = (await github(repoPath(`ref/heads/${session.branch}`))).object.sha;
-        const expression = encodeURIComponent(`${head}:${session.root}`);
-        const listing = await github(`/repos/${session.repo}/git/trees/${expression}?recursive=1`, {
-          allow404: true,
-        });
-        if (listing?.truncated) throw new Error("This repository is too large to edit here.");
-        const blobs = (listing?.tree || []).filter((entry) => entry.type === "blob");
+        let tree = (await github(repoPath(`commits/${head}`))).tree.sha;
+        const listTree = async (sha, recursive = false) => {
+          const listing = await github(repoPath(`trees/${sha}`) + (recursive ? "?recursive=1" : ""));
+          if (listing.truncated) throw new Error("This repository is too large to edit here.");
+          return listing.tree;
+        };
+        for (const component of session.root ? session.root.split("/") : []) {
+          const entry = (await listTree(tree)).find((item) => item.path === component);
+          if (!entry) return { head, files: new Map() };
+          if (entry.type !== "tree") throw new Error("The data root is not a directory.");
+          tree = entry.sha;
+        }
+        const blobs = (await listTree(tree, true)).filter((entry) => entry.type === "blob");
         return { head, files: new Map(blobs.map((entry) => [entry.path, entry.sha])) };
       }
 

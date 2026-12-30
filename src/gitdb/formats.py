@@ -85,7 +85,8 @@ def from_csv(
 
     ``source`` is a path or a binary file object holding UTF-8. CSV has no types,
     so every value is text unless ``convert`` maps its column to a function, such
-    as ``{"age": int, "tags": json.loads}``. Empty cells are left out.
+    as ``{"age": int, "tags": json.loads}``. Empty cells are left out. Rows with
+    a different number of cells than the header are rejected.
     """
     converters = convert or {}
     with _text(source, "rb", "utf-8-sig") as handle:
@@ -97,6 +98,8 @@ def from_csv(
             for row in reader:
                 if None in row:
                     raise ValidationError(f"CSV line {reader.line_num} has too many cells")
+                if any(value is None for value in row.values()):
+                    raise ValidationError(f"CSV line {reader.line_num} has too few cells")
                 yield {
                     name: _convert(converters.get(name), value, name, reader.line_num)
                     for name, value in row.items()
