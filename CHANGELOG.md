@@ -34,8 +34,29 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   back to a full scan on unindexed fields. Comparisons are typed (numbers with
   numbers, strings with strings) and results are ordered by value, then id.
 
+- Per-collection schemas: `GitDb(schemas={...})` checks documents against a
+  subset of JSON Schema and raises `ValidationError` before anything is uploaded.
+- `diff()` on the database and collections: added, removed and changed documents
+  between two revisions, with field-level changes.
+- `merge()`: three-way, field-level merge of another branch. Clashes raise
+  `MergeConflictError` with the base, ours and theirs values, and nothing is
+  written. `Batch.put(..., base=...)` and `transaction(merge=True)` merge
+  concurrent writes the same way.
+- `watch()`: a change feed yielding one `Diff` per observed branch movement.
+- `as_of()`: a read-only view at a point in time or a revision such as `main~3`.
+- `Collection.query()`: conditions, sorting, projection, grouping and
+  aggregation, using indexes and manifests when they cover the query.
+- `Collection.search()`: text search over a collection.
+- CSV and JSON: `Collection.export_csv()` and `export_json()`, and `from_csv()`
+  and `from_json()` for `import_records()`.
+- GitDb Server can create, edit and delete documents with a commit message, on
+  the hosted page, in the demo and in the FastAPI application.
+- A workflow publishing releases to PyPI through trusted publishing.
+
 ### Changed
 
+- Manifest files record which fields they project (`"fields"`). Older manifests
+  still work.
 - GitDb Server UX: the repository, branch and data root are remembered in the
   browser (never the token), buttons disable themselves while a request runs,
   empty results are explained instead of showing a blank table, clipped cell

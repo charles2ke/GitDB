@@ -345,10 +345,118 @@ async def test_at_and_snapshot_pin_reads(db: AsyncGitDb) -> None:
     )
     snapshot = await db.snapshot()
     assert snapshot.ref == "commit9"
-    respx.get(f"{RAW}/{REPO}/commit1/{ADA}").mock(
-        return_value=json_response({"_id": "ada", "name": "old"})
+    respx.get(f"{CONTENTS}/{ADA}").mock(
+        return_value=json_response(contents_payload(ADA, {"_id": "ada", "name": "old"}))
     )
     assert (await db.at("commit1").collection("users").get("ada"))["name"] == "old"
+
+
+@pytest.mark.parametrize("view_kind", ["ref", "at", "snapshot"])
+@respx.mock
+async def test_anonymous_pinned_views_use_raw_and_fresh_uses_contents(view_kind: str) -> None:
+    if view_kind == "ref":
+        db = AsyncGitDb(REPO, ref="commit7")
+        pinned = db
+    else:
+        db = AsyncGitDb(REPO, read_only=True)
+        branch = db.on_branch("other")
+        if view_kind == "snapshot":
+            respx.get(f"{API}/repos/{REPO}/git/ref/heads/other").mock(
+                return_value=json_response({"object": {"sha": "commit7"}})
+            )
+            pinned = await branch.snapshot()
+        else:
+            pinned = branch.at("commit7")
+    respx.get(f"{RAW}/{REPO}/commit7/{ADA}").mock(
+        return_value=json_response({"_id": "ada", "name": "raw"})
+    )
+    respx.get(f"{CONTENTS}/{ADA}").mock(
+        return_value=json_response(contents_payload(ADA, {"_id": "ada", "name": "fresh"}))
+    )
+    users = pinned.collection("users")
+    assert (await users.get("ada"))["name"] == "raw"
+    assert (await users.get("ada", fresh=True))["name"] == "fresh"
+    assert respx.calls[-1].request.url.params["ref"] == "commit7"
+    assert len(respx.calls) == (3 if view_kind == "snapshot" else 2)
+    await db.aclose()
+
+
+@pytest.mark.parametrize("credential", ["token", "auth", "client", "empty_client"])
+@respx.mock
+async def test_pinned_private_or_custom_transport_uses_contents(credential: str) -> None:
+    options: dict[str, Any] = {}
+    supplied_client = None
+    if credential == "token":
+        options["token"] = "test-token"
+    elif credential == "auth":
+        options["auth"] = httpx.BasicAuth("user", "password")
+    else:
+        headers = {"Authorization": "******"} if credential == "client" else None
+        supplied_client = httpx.AsyncClient(headers=headers)
+        options["client"] = supplied_client
+    db = AsyncGitDb(REPO, **options)
+    pinned = db.on_branch("other").at("commit7")
+    respx.get(f"{CONTENTS}/{ADA}").mock(
+        return_value=json_response(contents_payload(ADA, {"_id": "ada", "name": "private"}))
+    )
+    assert (await pinned.collection("users").get("ada"))["name"] == "private"
+    request = respx.calls[0].request
+    assert request.url.params["ref"] == "commit7"
+    if credential != "empty_client":
+        assert request.headers.get("Authorization")
+    await db.aclose()
+    if supplied_client is not None:
+        await supplied_client.aclose()
+
+
+@respx.mock
+async def test_pinned_view_rechecks_shared_client_credentials() -> None:
+    db = AsyncGitDb(REPO, ref="commit7")
+    view = db.at("commit8")
+    db.client.client.headers["Authorization"] = "******"
+    respx.get(f"{CONTENTS}/{ADA}").mock(
+        return_value=json_response(contents_payload(ADA, {"_id": "ada"}))
+    )
+    assert await view.collection("users").get("ada") == {"_id": "ada"}
+    assert respx.calls[0].request.url.params["ref"] == "commit8"
+    assert respx.calls[0].request.headers["Authorization"] == "******"
+    await db.aclose()
+
+
+@respx.mock
+async def test_anonymous_enterprise_pinned_view_uses_configured_api() -> None:
+    api_url = "https://github.example.com/api/v3"
+    db = AsyncGitDb(REPO, api_url=api_url, ref="commit7")
+    endpoint = f"{api_url}/repos/{REPO}/contents/{ADA}"
+    respx.get(endpoint).mock(return_value=json_response(contents_payload(ADA, {"_id": "ada"})))
+    assert await db.collection("users").get("ada") == {"_id": "ada"}
+    assert str(respx.calls[0].request.url) == f"{endpoint}?ref=commit7"
+    await db.aclose()
+
+
+@respx.mock
+async def test_pinned_view_with_custom_raw_url_uses_contents() -> None:
+    db = AsyncGitDb(REPO, raw_url="https://raw.example.com", ref="commit7")
+    respx.get(f"{CONTENTS}/{ADA}").mock(
+        return_value=json_response(contents_payload(ADA, {"_id": "ada"}))
+    )
+    assert await db.collection("users").get("ada") == {"_id": "ada"}
+    assert respx.calls[0].request.url.params["ref"] == "commit7"
+    await db.aclose()
+
+
+@respx.mock
+async def test_enterprise_pinned_reads_stay_on_the_configured_api() -> None:
+    api_url = "https://github.example.com/api/v3"
+    db = AsyncGitDb(REPO, token="test-token", api_url=api_url).at("commit1")
+    endpoint = f"{api_url}/repos/{REPO}/contents/{ADA}"
+    respx.get(endpoint).mock(
+        return_value=json_response(contents_payload(ADA, {"_id": "ada", "name": "old"}))
+    )
+    assert (await db.collection("users").get("ada"))["name"] == "old"
+    request = respx.calls[0].request
+    assert str(request.url) == f"{endpoint}?ref=commit1"
+    assert request.headers.get("Authorization")
 
 
 @respx.mock
@@ -407,8 +515,21 @@ async def test_batch_put_increments_supplied_revision(db: AsyncGitDb) -> None:
     assert batch._puts[ADA]["_rev"] == 8
 
 
+@pytest.mark.parametrize("guard_first", [False, True])
+async def test_batch_rejects_queued_guard_and_base(db: AsyncGitDb, guard_first: bool) -> None:
+    batch = db.batch("guarded merge")
+    first = {"expected_rev": 1} if guard_first else {"base": {"_rev": 1, "n": 0}}
+    second = {"base": {"_rev": 1, "n": 0}} if guard_first else {"expected_rev": 1}
+    batch.put("users", "ada", {"n": 1}, **first)
+    with pytest.raises(ValidationError, match="base"):
+        batch.put("users", "ada", {"n": 2}, **second)
+    assert batch.operations == 1
+    assert batch._puts[ADA]["n"] == 1
+
+
 @respx.mock
 async def test_batch_preconditions_block_stale_writes(db: AsyncGitDb) -> None:
+    register_commit_endpoints(respx)
     respx.get(f"{CONTENTS}/{ADA}").mock(
         return_value=json_response(contents_payload(ADA, {"_id": "ada"}, sha="fresh"))
     )
@@ -418,6 +539,24 @@ async def test_batch_preconditions_block_stale_writes(db: AsyncGitDb) -> None:
     with pytest.raises(ConflictError):
         await batch.commit()
     assert not [call for call in respx.calls if str(call.request.url).endswith("/git/blobs")]
+
+
+@pytest.mark.parametrize(
+    "guard", [{"expected_sha": "stale"}, {"expected_rev": 3}, {"absent": True}]
+)
+@respx.mock
+async def test_batch_failed_guard_is_not_retried(db: AsyncGitDb, guard: dict) -> None:
+    register_commit_endpoints(respx)
+    respx.get(f"{CONTENTS}/{ADA}").mock(
+        return_value=json_response(contents_payload(ADA, {"_id": "ada", "_rev": 7}, sha="fresh"))
+    )
+    batch = db.batch("guarded")
+    batch.put("users", "ada", {"name": "Ada"}, **guard)
+    with pytest.raises(ConflictError):
+        await batch.commit()
+    assert sum("/git/ref/heads/" in str(call.request.url) for call in respx.calls) == 1
+    assert sum(f"/contents/{ADA}" in str(call.request.url) for call in respx.calls) == 1
+    assert all(call.request.method == "GET" for call in respx.calls)
 
 
 @respx.mock

@@ -197,6 +197,39 @@ def test_manifest_tracks_ids_and_projections() -> None:
     assert manifest["count"] == 0
 
 
+def test_manifest_projection_does_not_expand_without_rebuilding_existing_rows() -> None:
+    manifest = apply_manifest(
+        {}, "users", {"ada": {"name": "Ada", "team": "red"}, "bob": {"name": "Bob"}}, ["name"]
+    )
+
+    updated = apply_manifest(
+        manifest,
+        "users",
+        {"ada": {"name": "Ada", "team": "blue"}},
+        [
+            "name",
+            "team",
+        ],
+    )
+
+    assert updated["fields"] == ["name"]
+    assert manifest_documents(updated) == {"ada": {"name": "Ada"}, "bob": {"name": "Bob"}}
+
+
+def test_legacy_manifest_projection_uses_fields_covered_by_every_row() -> None:
+    manifest = {
+        "ids": ["ada", "bob"],
+        "documents": {"ada": {"name": "Ada", "team": "red"}, "bob": {"name": "Bob"}},
+    }
+
+    updated = apply_manifest(
+        manifest, "users", {"ada": {"name": "Ada", "team": "blue"}}, ["name", "team"]
+    )
+
+    assert updated["fields"] == ["name"]
+    assert manifest_documents(updated) == {"ada": {"name": "Ada"}, "bob": {"name": "Bob"}}
+
+
 # ------------------------------------------------------------------- behaviour
 @responses.activate
 def test_indexed_insert_writes_the_index_in_the_same_commit() -> None:
@@ -232,6 +265,7 @@ def test_indexed_insert_writes_the_index_in_the_same_commit() -> None:
 @responses.activate
 def test_indexed_insert_refuses_to_overwrite() -> None:
     db = indexed_db()
+    register_commit_endpoints()
     responses.add(
         responses.GET, contents_url(INDEX_PATH), json={"message": "Not Found"}, status=404
     )
@@ -458,6 +492,78 @@ def test_manifest_backs_list_and_count() -> None:
 
 
 @responses.activate
+def test_historical_query_falls_back_when_manifest_lacks_requested_field() -> None:
+    revision = "a" * 40
+    manifest = apply_manifest({}, "users", {"ada": {"name": "Ada"}}, ["name"])
+    responses.add(
+        responses.GET, contents_url(MANIFEST_PATH), json=contents_payload(MANIFEST_PATH, manifest)
+    )
+    responses.add(
+        responses.GET, contents_url(MANIFEST_PATH), json=contents_payload(MANIFEST_PATH, manifest)
+    )
+    responses.add(
+        responses.GET,
+        contents_url("data/users/ada.json"),
+        json=contents_payload("data/users/ada.json", {"_id": "ada", "name": "Ada", "team": "core"}),
+    )
+
+    users = GitDb(REPO, token="t", manifests={"users": ["name", "team"]})
+    rows = (
+        users.as_of(revision)
+        .collection("users")
+        .query()
+        .where("team", "==", "core")
+        .select("name")
+        .all()
+    )
+
+    assert rows == [{"_id": "ada", "name": "Ada"}]
+    assert any("/data/users/ada.json" in call.request.url for call in responses.calls)
+
+
+@pytest.mark.parametrize(
+    "recorded_fields",
+    [None, "name", {"name": True}, ["name", None]],
+    ids=["absent", "string", "mapping", "non-string-entry"],
+)
+@responses.activate
+def test_historical_query_falls_back_without_valid_recorded_fields(
+    recorded_fields: Any,
+) -> None:
+    revision = "b" * 40
+    manifest: dict[str, Any] = {
+        "ids": ["ada"],
+        "documents": {"ada": {"name": "Ada", "team": "core"}},
+    }
+    if recorded_fields is not None:
+        manifest["fields"] = recorded_fields
+    responses.add(
+        responses.GET, contents_url(MANIFEST_PATH), json=contents_payload(MANIFEST_PATH, manifest)
+    )
+    responses.add(
+        responses.GET, contents_url(MANIFEST_PATH), json=contents_payload(MANIFEST_PATH, manifest)
+    )
+    responses.add(
+        responses.GET,
+        contents_url("data/users/ada.json"),
+        json=contents_payload("data/users/ada.json", {"_id": "ada", "name": "Ada", "team": "core"}),
+    )
+
+    users = GitDb(REPO, token="t", manifests={"users": ["name", "team"]})
+    rows = (
+        users.as_of(revision)
+        .collection("users")
+        .query()
+        .where("team", "==", "core")
+        .select("name")
+        .all()
+    )
+
+    assert rows == [{"_id": "ada", "name": "Ada"}]
+    assert any("/data/users/ada.json" in call.request.url for call in responses.calls)
+
+
+@responses.activate
 def test_manifest_is_updated_on_delete() -> None:
     db = GitDb(REPO, token="t", manifests={"users": ["name"]})
     manifest = apply_manifest({}, "users", {"ada": {"name": "Ada"}}, ["name"])
@@ -512,7 +618,10 @@ def test_index_files_are_not_listed_as_documents() -> None:
 def test_batched_writes_update_derived_files_once() -> None:
     db = indexed_db()
     responses.add(
-        responses.GET, contents_url(INDEX_PATH), json={"message": "Not Found"}, status=404
+        responses.GET,
+        contents_url(INDEX_PATH),
+        json={"message": "Not Found"},
+        status=404,
     )
     register_commit_endpoints(["blobA", "blobB", "blobIndex"])
     with db.batch("seed") as batch:

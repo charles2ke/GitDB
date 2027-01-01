@@ -5,7 +5,7 @@ import json
 import pytest
 import responses
 
-from gitdb import AuthError, ConflictError, GitDb
+from gitdb import AuthError, ConflictError, GitDb, ValidationError
 from tests.conftest import (
     API,
     REPO,
@@ -96,6 +96,27 @@ def test_batch_put_increments_supplied_revision(db: GitDb) -> None:
     document = batch._puts["data/users/1.json"].document
     assert document is not None
     assert document["_rev"] == 8
+
+
+@pytest.mark.parametrize("expect_first", [False, True])
+@pytest.mark.parametrize("guard", [{"rev": 1}, {"sha": "original"}, {"absent": True}])
+def test_batch_rejects_expect_and_base_in_either_order(
+    db: GitDb, expect_first: bool, guard: dict
+) -> None:
+    batch = db.batch("guarded merge")
+    base = {"_rev": 1, "n": 0}
+    if expect_first:
+        batch.expect("users", "ada", **guard)
+        with pytest.raises(ValidationError, match="base"):
+            batch.put("users", "ada", {"n": 1}, base=base)
+        assert batch.expectations == 1
+        assert batch.operations == 0
+    else:
+        batch.put("users", "ada", {"n": 1}, base=base)
+        with pytest.raises(ValidationError, match="base"):
+            batch.expect("users", "ada", **guard)
+        assert batch.operations == 1
+        assert batch.expectations == 0
 
 
 def test_batch_rejected_in_read_only_mode() -> None:
@@ -211,6 +232,7 @@ def test_batch_gives_up_after_batch_retries() -> None:
 
 @responses.activate
 def test_batch_precondition_blocks_a_stale_write(db: GitDb) -> None:
+    register_commit_endpoints()
     responses.add(
         responses.GET,
         contents_url("data/users/ada.json"),
@@ -226,6 +248,7 @@ def test_batch_precondition_blocks_a_stale_write(db: GitDb) -> None:
 
 @responses.activate
 def test_batch_precondition_on_revision(db: GitDb) -> None:
+    register_commit_endpoints()
     responses.add(
         responses.GET,
         contents_url("data/users/ada.json"),
@@ -236,6 +259,27 @@ def test_batch_precondition_on_revision(db: GitDb) -> None:
     batch.put("users", "ada", {"name": "Ada"}, expected_rev=3)
     with pytest.raises(ConflictError):
         batch.commit()
+
+
+@pytest.mark.parametrize(
+    "guard", [{"expected_sha": "stale"}, {"expected_rev": 3}, {"absent": True}]
+)
+@responses.activate
+def test_batch_failed_guard_is_not_retried(db: GitDb, guard: dict) -> None:
+    register_commit_endpoints()
+    responses.add(
+        responses.GET,
+        contents_url("data/users/ada.json"),
+        json=contents_payload("data/users/ada.json", {"_id": "ada", "_rev": 7}, sha="fresh"),
+        status=200,
+    )
+    batch = db.batch("guarded")
+    batch.put("users", "ada", {"name": "Ada"}, **guard)
+    with pytest.raises(ConflictError):
+        batch.commit()
+    assert sum("/git/ref/heads/" in call.request.url for call in responses.calls) == 1
+    assert sum("/contents/data/users/ada.json" in call.request.url for call in responses.calls) == 1
+    assert all(call.request.method == "GET" for call in responses.calls)
 
 
 @responses.activate

@@ -19,10 +19,12 @@ import builtins
 import time
 from bisect import bisect_right
 from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
+from datetime import datetime
 from types import TracebackType
 from typing import Any
 from urllib.parse import quote
 
+from . import versioning
 from .async_http import AsyncGitHubClient
 from .cache import Cache, CacheEntry, MemoryCache, NullCache
 from .client import (
@@ -48,6 +50,7 @@ from .derived import (
     lookup_index,
     manifest_ids,
 )
+from .diff import Diff, MergeResult, Resolver
 from .documents import (
     BLOB_MODE,
     Document,
@@ -57,11 +60,21 @@ from .documents import (
     loads_document,
     with_metadata,
 )
-from .errors import AuthError, ConflictError, GitDbError, NotFoundError, ValidationError
+from .errors import (
+    AuthError,
+    ConflictError,
+    GitDbError,
+    MergeConflictError,
+    NotFoundError,
+    ValidationError,
+)
 from .http import DEFAULT_API_URL, DEFAULT_RAW_URL
 from .ids import new_id, validate_id, validate_name
 from .paths import PathResolver
+from .query import AsyncQuery, search
 from .ratelimit import RateLimit
+from .schema import Schema, as_schema_map
+from .versioning import adrive, rebase_document
 
 __all__ = ["AsyncGitDb", "AsyncCollection", "AsyncBatch", "AsyncWriter", "AsyncTransaction"]
 
@@ -99,6 +112,7 @@ class AsyncGitDb:
         concurrency: int = 8,
         indexes: Mapping[str, Sequence[str]] | None = None,
         manifests: Mapping[str, Sequence[str]] | Iterable[str] | None = None,
+        schemas: Mapping[str, Mapping[str, Any] | Schema] | None = None,
         use_graphql: bool = False,
         graphql_batch_size: int = GRAPHQL_BATCH_SIZE,
         contents_max_bytes: int = CONTENTS_MAX_BYTES,
@@ -130,6 +144,7 @@ class AsyncGitDb:
         self.contents_max_bytes = max(1, int(contents_max_bytes))
         self.indexes = _as_config_map(indexes)
         self.manifests = _as_config_map(manifests)
+        self.schemas = as_schema_map(schemas)
         self.client = AsyncGitHubClient(
             token,
             api_url=api_url,
@@ -139,6 +154,9 @@ class AsyncGitDb:
             backoff_factor=backoff_factor,
             timeout=timeout,
             pace_requests=pace_requests,
+        )
+        self._anonymous_client = (
+            self.client.client if token is None and auth is None and client is None else None
         )
         self.cache: Cache = _make_cache(cache)
         self._collections: dict[str, AsyncCollection] = {}
@@ -281,8 +299,24 @@ class AsyncGitDb:
         )
 
     # ------------------------------------------------------------------ reads
+    def _anonymous_public_raw(self) -> bool:
+        """Only use raw URLs for pinned views when the transport is anonymous."""
+        client = self.client.client
+        return (
+            self._anonymous_client is not None
+            and client is self._anonymous_client
+            and self.client.token is None
+            and self.client.auth is None
+            and self.client.api_url == DEFAULT_API_URL
+            and self.raw_url == DEFAULT_RAW_URL
+            and client.auth is None
+            and not client.cookies
+            and not client.headers.get("Authorization")
+            and not client.headers.get("Cookie")
+        )
+
     async def _read(self, path: str, *, fresh: bool = False) -> tuple[Document | None, str | None]:
-        if self.read_only and not fresh:
+        if self.read_only and not fresh and (self.ref is None or self._anonymous_public_raw()):
             return await self._read_raw(path)
         return await self._read_contents(path)
 
@@ -457,6 +491,12 @@ class AsyncGitDb:
             body["author"] = self.author
         return body
 
+    def _validate(self, path: str, document: Mapping[str, Any]) -> None:
+        """Raise :class:`ValidationError` when a document violates its schema."""
+        where = self.paths.locate(path) if self.schemas else None
+        if where is not None and where[0] in self.schemas:
+            self.schemas[where[0]].validate(document, "/".join(where))
+
     async def _write(
         self,
         path: str,
@@ -466,6 +506,7 @@ class AsyncGitDb:
         message: str,
     ) -> str:
         self._assert_writable()
+        self._validate(path, document)
         payload = dump_document(document)
         if len(payload) > self.contents_max_bytes:
             result = await self._commit({path: document}, (), message=message)
@@ -504,10 +545,17 @@ class AsyncGitDb:
         message: str,
         verify: Callable[[], Any] | None = None,
         retries: int | None = None,
+        base_commit: str | None = None,
     ) -> CommitResult:
         """Write ``puts``/``deletes`` as one commit (blobs → tree → commit → ref)."""
         self._assert_writable()
+        for path, document in puts.items():
+            self._validate(path, document)
+        if base_commit is not None:
+            base_commit = str(base_commit)
         if verify is not None:
+            if base_commit is None:
+                base_commit = await self.resolve_ref(refresh=True)
             await verify()
         blobs: dict[str, str] = {}
         for path, document in puts.items():
@@ -522,9 +570,10 @@ class AsyncGitDb:
         attempts = (self.batch_retries if retries is None else max(0, int(retries))) + 1
         last_error: ConflictError | None = None
         for attempt in range(attempts):
-            if verify is not None and attempt:
-                await verify()
-            base_commit = await self.resolve_ref(refresh=True)
+            if attempt or base_commit is None:
+                base_commit = await self.resolve_ref(refresh=True)
+                if verify is not None:
+                    await verify()
             commit_payload = await self.client.get_json(
                 f"/repos/{self.repo}/git/commits/{base_commit}"
             )
@@ -774,6 +823,87 @@ class AsyncGitDb:
         result = await self._commit(puts, deletes, message=message or f"revert {commit_sha[:7]}")
         return result.sha
 
+    # ------------------------------------------------------------ versioning
+    async def _read_blobs(self, blobs: Mapping[str, str]) -> dict[str, Document]:
+        """Fetch ``path -> blob sha`` and return ``path -> document``."""
+        found = await self._gather(lambda item: self._read_blob(item[1], item[0]), [*blobs.items()])
+        return dict(zip(blobs, found, strict=True))
+
+    async def _sleep(self, seconds: float) -> None:
+        await asyncio.sleep(seconds)
+
+    async def as_of(self, when: datetime | str) -> AsyncGitDb:
+        """Return a read-only view of the data as it was at ``when``.
+
+        ``when`` is a ``datetime`` or ISO 8601 string (UTC unless it carries an
+        offset), giving the last commit made at or before that moment, or a
+        revision: a branch, tag or commit sha, ``HEAD`` for this branch, each
+        optionally followed by ``~N`` to go back ``N`` commits.
+        """
+        view: AsyncGitDb = await adrive(versioning.as_of(self, when))
+        return view
+
+    async def diff(
+        self,
+        base: str,
+        head: str = "HEAD",
+        *,
+        collections: Iterable[str] | None = None,
+    ) -> Diff:
+        """Return the documents added, removed and changed between two revisions.
+
+        Revisions are written as in :meth:`as_of`. Only documents that differ
+        are read, so the cost follows the size of the change.
+        """
+        return await adrive(versioning.diff(self, base, head, collections))
+
+    async def merge(
+        self,
+        source: str,
+        *,
+        message: str | None = None,
+        resolve: Resolver | None = None,
+        dry_run: bool = False,
+    ) -> MergeResult:
+        """Merge the revision ``source`` (usually a branch) into this branch.
+
+        Documents changed on both sides are merged field by field. If the same
+        field changed differently, :class:`~gitdb.errors.MergeConflictError`
+        lists the base, ours and theirs values and nothing is written, unless
+        ``resolve`` settles it: ``"ours"``, ``"theirs"`` or a function receiving
+        the :class:`~gitdb.diff.MergeConflict` and returning the value to keep.
+        Index and manifest files are recomputed. ``dry_run=True`` only reports.
+        """
+        return await adrive(
+            versioning.merge(self, source, message=message, resolve=resolve, dry_run=dry_run)
+        )
+
+    async def watch(
+        self,
+        *,
+        since: str | None = None,
+        collections: Iterable[str] | None = None,
+        interval: float = 10.0,
+        timeout: float | None = None,
+    ) -> AsyncIterator[Diff]:
+        """Yield a :class:`~gitdb.diff.Diff` whenever the branch head has moved.
+
+        Works like :meth:`gitdb.GitDb.watch`, except that without ``since``
+        reporting starts when the iteration does, not when this is called.
+        """
+        watcher = versioning.Watcher(
+            self, since=since, collections=collections, interval=interval, timeout=timeout
+        )
+        await adrive(watcher.start())
+        while True:
+            found = await adrive(watcher.poll())
+            if found is not None:
+                yield found
+            delay = watcher.pause()
+            if delay is None:
+                return
+            await self._sleep(delay)
+
     # ------------------------------------------------------- batching helpers
     def batch(self, message: str = "gitdb batch") -> AsyncBatch:
         """Return an :class:`AsyncBatch` writing every queued change in one commit."""
@@ -796,10 +926,11 @@ class AsyncGitDb:
         message: str = "gitdb transaction",
         *,
         branch: str | None = None,
+        merge: bool = False,
     ) -> AsyncTransaction:
         """Return an :class:`AsyncTransaction` staging several commits on a work branch."""
         self._assert_writable()
-        return AsyncTransaction(self, message, branch=branch)
+        return AsyncTransaction(self, message, branch=branch, merge=merge)
 
     # ------------------------------------------------------------ maintenance
     async def compact(self, *, message: str = "gitdb compaction", confirm: bool = False) -> str:
@@ -1237,6 +1368,48 @@ class AsyncCollection:
         """Rebuild this collection's indexes and manifest from the documents."""
         return await self.db.reindex(self.name, message=message)
 
+    # ------------------------------------------------------------ versioning
+    async def diff(self, base: str, head: str = "HEAD") -> Diff:
+        """Return what changed in this collection, see :meth:`AsyncGitDb.diff`."""
+        return await self.db.diff(base, head, collections=[self.name])
+
+    def watch(
+        self,
+        *,
+        since: str | None = None,
+        interval: float = 10.0,
+        timeout: float | None = None,
+    ) -> AsyncIterator[Diff]:
+        """Yield the changes made to this collection, see :meth:`AsyncGitDb.watch`."""
+        return self.db.watch(
+            since=since, collections=[self.name], interval=interval, timeout=timeout
+        )
+
+    # --------------------------------------------------------------- querying
+    def query(self) -> AsyncQuery:
+        """Start a query: filter, sort, project and aggregate the documents.
+
+        Conditions on indexed fields only read the documents the index nominates,
+        and a manifest that projects every field involved answers on its own.
+        Anything else is a client-side scan.
+        """
+        return AsyncQuery(self)
+
+    async def search(
+        self,
+        text: str,
+        *,
+        fields: Iterable[str] | None = None,
+        limit: int | None = None,
+    ) -> builtins.list[Document]:
+        """Return the documents containing every word of ``text``, best match first.
+
+        Words match whole and regardless of case, in any field or only in
+        ``fields``; documents rank by how often the words occur. This reads the
+        whole collection unless a manifest projects every one of ``fields``.
+        """
+        return await adrive(search(self, text, fields, limit))
+
     async def __aiter__(self) -> AsyncIterator[Document]:
         for document in await self.all():
             yield document
@@ -1255,6 +1428,8 @@ class AsyncBatch:
         self._deletes: list[str] = []
         self._collections: dict[str, dict[str, Document | None]] = {}
         self._expectations: dict[str, tuple[str | None, int | None, bool]] = {}
+        self._bases: dict[str, tuple[Document, Document]] = {}
+        self._names: dict[str, tuple[str, str]] = {}
 
     def put(
         self,
@@ -1265,11 +1440,31 @@ class AsyncBatch:
         expected_sha: str | None = None,
         expected_rev: int | None = None,
         absent: bool = False,
+        base: Mapping[str, Any] | None = None,
     ) -> AsyncBatch:
-        """Queue a document write, optionally guarded by a precondition."""
+        """Queue a document write, optionally guarded by a precondition.
+
+        ``base`` merges concurrent edits, see :meth:`gitdb.Batch.put`.
+        """
         validate_name(collection)
         validate_id(doc_id)
         path = self.db.document_path(collection, doc_id)
+        if base is not None and (expected_sha is not None or expected_rev is not None or absent):
+            raise ValidationError("base cannot be combined with another precondition")
+        if base is not None and path in self._expectations:
+            raise ValidationError("base cannot be combined with another precondition")
+        if (
+            base is None
+            and (expected_sha is not None or expected_rev is not None or absent)
+            and path in self._bases
+        ):
+            raise ValidationError("base cannot be combined with another precondition")
+        self.db._validate(path, document)
+        self._bases.pop(path, None)
+        if base is not None:
+            self._bases[path] = (dict(base), dict(document))
+            self._names[path] = (collection, doc_id)
+            self._expectations.pop(path, None)
         payload = with_metadata(doc_id, document, document)
         self._puts[path] = payload
         self._collections.setdefault(collection, {})[doc_id] = payload
@@ -1298,6 +1493,7 @@ class AsyncBatch:
         validate_id(doc_id)
         path = self.db.document_path(collection, doc_id)
         self._puts.pop(path, None)
+        self._bases.pop(path, None)
         self._collections.setdefault(collection, {})[doc_id] = None
         if path not in self._deletes:
             self._deletes.append(path)
@@ -1311,6 +1507,8 @@ class AsyncBatch:
         self._deletes.clear()
         self._collections.clear()
         self._expectations.clear()
+        self._bases.clear()
+        self._names.clear()
 
     @property
     def operations(self) -> int:
@@ -1320,9 +1518,9 @@ class AsyncBatch:
     def expectations(self) -> int:
         return len(self._expectations)
 
-    async def _verify(self) -> None:
+    async def _verify(self, db: AsyncGitDb) -> None:
         for path, (expected_sha, expected_rev, absent) in self._expectations.items():
-            document, sha = await self.db._read(path, fresh=True)
+            document, sha = await db._read(path, fresh=True)
             if absent and sha is not None:
                 raise ConflictError(f"{path} already exists")
             if expected_sha is not None and sha != expected_sha:
@@ -1341,12 +1539,50 @@ class AsyncBatch:
         if not self._puts and not self._deletes:
             return None
         self.db._assert_writable()
+        derived = any(self.db.config(collection).derived for collection in self._collections)
+        if not self._bases and not self._expectations and not derived:
+            return await self._commit_once(retries=self.db.batch_retries)
+        outer_attempts = self.db.batch_retries
+        for attempt in range(outer_attempts + 1):
+            head = await self.db.resolve_ref(refresh=True)
+            view = self.db.at(head)
+            await self._rebase(view)
+            await self._verify(view)
+            try:
+                return await self._commit_once(view, head, retries=0)
+            except MergeConflictError:
+                raise
+            except ConflictError:
+                if attempt >= outer_attempts:
+                    raise
+                await asyncio.sleep(self.db.client._sleep_for(attempt))
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    async def _rebase(self, db: AsyncGitDb | None = None) -> None:
+        source = db or self.db
+        for path, (base, document) in self._bases.items():
+            merged, sha = await adrive(rebase_document(source, path, base, document))
+            self._puts[path] = merged
+            collection, doc_id = self._names[path]
+            self._collections[collection][doc_id] = merged
+            self._expectations[path] = (sha, None, False)
+
+    async def _commit_once(
+        self,
+        view: AsyncGitDb | None = None,
+        base_commit: str | None = None,
+        retries: int = 0,
+    ) -> str:
         puts: dict[str, Mapping[str, Any]] = dict(self._puts)
+        source = view or self.db
         for collection, changes in self._collections.items():
-            puts.update(await self.db._derived_documents(collection, changes))
-        verify = self._verify if self._expectations else None
+            puts.update(await source._derived_documents(collection, changes))
         result = await self.db._commit(
-            puts, list(self._deletes), message=self.message, verify=verify
+            puts,
+            list(self._deletes),
+            message=self.message,
+            retries=retries,
+            base_commit=base_commit,
         )
         self.discard()
         return result.sha
@@ -1455,9 +1691,15 @@ class AsyncTransaction:
     """The asyncio twin of :class:`~gitdb.batch.Transaction`."""
 
     def __init__(
-        self, db: AsyncGitDb, message: str = "gitdb transaction", *, branch: str | None = None
+        self,
+        db: AsyncGitDb,
+        message: str = "gitdb transaction",
+        *,
+        branch: str | None = None,
+        merge: bool = False,
     ) -> None:
         self.db = db
+        self.merge = merge
         self.message = message
         self.target = db.branch
         self.branch = branch or f"gitdb-tx-{new_id().lower()}"
@@ -1529,6 +1771,12 @@ class AsyncTransaction:
                 json={"sha": head, "force": False},
             )
         except ConflictError as exc:
+            if self.merge:
+                # A merge conflict propagates and leaves the work branch in place.
+                merged = await self.db.merge(self.branch, message=self.message)
+                self.head_sha = merged.sha
+                await self._delete_branch()
+                return merged.sha
             # Keep the work branch so the staged commits can be merged by hand.
             raise ConflictError(
                 f"{exc.message} - transaction kept on branch {self.branch!r}",

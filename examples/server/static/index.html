@@ -32,6 +32,31 @@
                vertical-align: top; font-family: ui-monospace, monospace; font-size: .8rem;
                max-width: 16rem; overflow-wrap: anywhere; }
       th { background: rgba(127, 127, 127, .12); white-space: nowrap; }
+      .toolbar { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
+      .toolbar:not(:has(button:not(.hidden))) { display: none; }
+      .row-actions { display: flex; gap: .35rem; }
+      .row-actions button { padding: .1rem .5rem; border: 1px solid var(--line); border-radius: 6px;
+                            background: Canvas; color: var(--accent); cursor: pointer;
+                            font: 600 .75rem system-ui, sans-serif; }
+      .row-actions button.danger { color: #cf222e; }
+      dialog { width: min(44rem, calc(100% - 2rem)); max-height: calc(100% - 2rem); padding: 1.25rem;
+               border: 1px solid var(--line); border-radius: 10px; overflow: auto;
+               background: Canvas; color: CanvasText; }
+      dialog::backdrop { background: rgba(0, 0, 0, .45); }
+      dialog h2 { margin: 0 0 1rem; font-size: 1.1rem; overflow-wrap: anywhere; }
+      #editor { display: block; }
+      #editor label { margin-bottom: .75rem; }
+      #editor input, #editor textarea { width: 100%; }
+      textarea { min-height: 16rem; padding: .6rem .65rem; border: 1px solid var(--line); border-radius: 8px;
+                 background: Canvas; color: CanvasText; resize: vertical;
+                 font: 400 .82rem/1.5 ui-monospace, monospace; tab-size: 2; }
+      textarea:focus { border-color: var(--accent); outline: none; }
+      textarea[readonly] { color: GrayText; min-height: 8rem; }
+      #editor .actions { justify-content: flex-end; margin-top: 1rem; }
+      button.primary.danger { background: #cf222e; border-color: #cf222e; }
+      button.secondary { padding: .4rem .9rem; border: 1px solid var(--accent); border-radius: 6px;
+                         background: none; color: var(--accent); cursor: pointer; font: inherit; }
+      #editor .actions { display: flex; flex-wrap: wrap; gap: .5rem; }
       .status { margin-top: .75rem; }
       .error { color: #cf222e; }
       .empty { margin-top: 1rem; color: #57606a; }
@@ -54,7 +79,9 @@
         section { padding: 1rem; overflow: visible; }
         label { flex: 1 1 100%; font-size: .9rem; }
         input { width: 100%; min-width: 0; font-size: 16px; min-height: 2.75rem; }
-        button.primary { width: 100%; min-height: 2.75rem; }
+        button.primary, button.secondary { width: 100%; min-height: 2.75rem; }
+        .row-actions button { min-height: 2.5rem; padding: .1rem .75rem; }
+        textarea { font-size: 16px; }
         header button.primary { width: auto; padding: .4rem .9rem; }
         #login { margin: 1.5rem auto; }
       }
@@ -96,9 +123,28 @@
         </form>
         <p id="query-status" class="status" role="status" aria-live="polite"></p>
         <p id="query-empty" class="empty hidden"></p>
+        <div class="toolbar">
+          <button id="new-document" class="secondary" type="button">New document</button>
+        </div>
         <div class="table-wrap"><table id="results"></table></div>
       </section>
     </main>
+
+    <dialog id="editor-dialog" aria-labelledby="editor-title">
+      <form id="editor">
+        <h2 id="editor-title"></h2>
+        <label id="editor-id">Id
+          <input name="document_id" placeholder="(generated)" autocomplete="off" />
+        </label>
+        <label>Document (JSON) <textarea name="text" spellcheck="false" required></textarea></label>
+        <label>Commit message <input name="message" autocomplete="off" /></label>
+        <p id="editor-status" class="status" role="status" aria-live="polite"></p>
+        <div class="actions">
+          <button id="editor-cancel" class="secondary" type="button">Cancel</button>
+          <button class="primary" type="submit"></button>
+        </div>
+      </form>
+    </dialog>
 
     <script>
       const $ = (selector) => document.querySelector(selector);
@@ -133,7 +179,7 @@
       /** Disable a form while it is working, so a click cannot be repeated. */
       function busy(form, isBusy, label) {
         const button = form.querySelector("button.primary");
-        button.disabled = isBusy;
+        for (const control of form.querySelectorAll("button")) control.disabled = isBusy;
         button.textContent = isBusy ? label.busy : label.idle;
         form.setAttribute("aria-busy", String(isBusy));
       }
@@ -187,26 +233,55 @@
         return element;
       }
 
-      function showResults(columns, documents) {
+      /** Edit and Delete buttons for one row; documents without an id cannot be addressed. */
+      function rowActions(collection, id) {
+        const element = document.createElement("td");
+        const group = document.createElement("div");
+        group.className = "row-actions";
+        for (const [mode, text] of typeof id === "string" ? [["edit", "Edit"], ["delete", "Delete"]] : []) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.textContent = text;
+          button.classList.toggle("danger", mode === "delete");
+          button.setAttribute("aria-label", `${text} ${id}`);
+          button.addEventListener("click", () => openEditor(mode, collection, id));
+          group.append(button);
+        }
+        element.append(group);
+        return element;
+      }
+
+      function showResults(columns, documents, collection) {
         const table = $("#results");
         table.replaceChildren();
         if (!documents.length) return;
         const head = document.createElement("tr");
+        head.append(cell("th", "Actions"));
         for (const column of columns) head.append(cell("th", column));
         table.append(head);
         for (const document_ of documents) {
           const row = document.createElement("tr");
+          row.append(rowActions(collection, document_._id));
           for (const column of columns) row.append(cell("td", document_[column]));
           table.append(row);
         }
       }
+
+      let queryQueued = false;
 
       async function runQuery() {
         const form = $("#query");
         const status = $("#query-status");
         const empty = $("#query-empty");
         const field = form.field.value.trim();
-        if (querying) return;
+        if (querying) {
+          queryQueued = true;
+          return;
+        }
+        if (!form.collection.value.trim()) {
+          busy(form, false, { idle: "Run query", busy: "Running..." });
+          return;
+        }
         querying = true;
         busy(form, true, { idle: "Run query", busy: "Running..." });
         empty.classList.add("hidden");
@@ -218,7 +293,7 @@
             value: form.value.value,
             limit: Number(form.limit.value),
           });
-          showResults(result.columns, result.documents);
+          showResults(result.columns, result.documents, result.collection);
           say(status, `${result.documents.length} document(s) in ${result.collection}.`, false);
           if (!result.documents.length) {
             say(
@@ -240,8 +315,105 @@
           say(status, error.message, true);
         } finally {
           querying = false;
-          busy(form, false, { idle: "Run query", busy: "Running..." });
+          if (queryQueued) {
+            queryQueued = false;
+            await runQuery();
+          } else {
+            busy(form, false, { idle: "Run query", busy: "Running..." });
+          }
         }
+      }
+
+      /** The change being made in the editor dialog. */
+      let editing = null;
+
+      const EDITOR_LABELS = {
+        insert: { title: "New document in", idle: "Create", busy: "Creating...", done: "Created" },
+        edit: { title: "Edit", idle: "Save", busy: "Saving...", done: "Saved" },
+        delete: { title: "Delete", idle: "Delete", busy: "Deleting...", done: "Deleted" },
+      };
+
+      async function openEditor(mode, collection, id = "") {
+        const form = $("#editor");
+        const labels = EDITOR_LABELS[mode];
+        const submit = form.querySelector("button.primary");
+        editing = { mode, collection, id };
+        const change = editing;
+        form.reset();
+        form.text.value = mode === "insert" ? "{\n  \n}" : "";
+        form.text.readOnly = mode !== "insert";
+        form.message.placeholder = `${mode === "edit" ? "update" : mode} ${collection}/${id || "(id)"}`;
+        $("#editor-title").textContent = `${labels.title} ${collection}${id && `/${id}`}`;
+        $("#editor-id").classList.toggle("hidden", mode !== "insert");
+        submit.textContent = labels.idle;
+        submit.classList.toggle("danger", mode === "delete");
+        submit.disabled = mode !== "insert";
+        say($("#editor-status"), mode === "insert" ? "" : "Loading...", false);
+        $("#editor-dialog").showModal();
+        if (mode === "insert") return;
+        try {
+          const query = new URLSearchParams({ collection, id });
+          const opened = await api(`/api/document?${query}`);
+          if (editing !== change) return; /* closed, or another document opened meanwhile */
+          change.sha = opened.sha;
+          form.text.value = opened.text;
+          form.text.readOnly = mode === "delete";
+          submit.disabled = false;
+          say($("#editor-status"), "", false);
+          (mode === "delete" ? form.message : form.text).focus();
+        } catch (error) {
+          if (editing === change) say($("#editor-status"), error.message, true);
+        }
+      }
+
+      async function submitEditor() {
+        const form = $("#editor");
+        const change = editing;
+        const { mode, collection, sha } = change;
+        const labels = EDITOR_LABELS[mode];
+        const id = mode === "insert" ? form.document_id.value.trim() : change.id;
+        change.saving = true;
+        busy(form, true, labels);
+        say($("#editor-status"), labels.busy, false);
+        try {
+          /* The text goes to the server as typed: JavaScript would round large numbers. */
+          const action = mode === "edit" ? "replace" : mode;
+          const payload = { collection, id, sha, text: form.text.value, message: form.message.value };
+          const saved = (await post(`/api/${action}`, payload)).id;
+          if (editing === change) {
+            editing = null;
+            form.reset();
+            say($("#editor-status"), "", false);
+            busy(form, false, labels);
+            $("#editor-dialog").close();
+          }
+          await refresh(collection, `${labels.done} ${collection}/${saved}.`);
+        } catch (error) {
+          if (editing === change) say($("#editor-status"), error.message, true);
+        } finally {
+          if (editing === change) {
+            change.saving = false;
+            busy(form, false, labels);
+          }
+        }
+      }
+
+      /** Show the table that was edited, keeping the query when it is about that table. */
+      async function refresh(collection, message) {
+        const form = $("#query");
+        if (form.collection.value.trim() !== collection) {
+          form.collection.value = collection;
+          form.field.value = "";
+          form.value.value = "";
+        }
+        try {
+          showCollections((await api("/api/collections")).collections);
+        } catch {
+          /* The table list is only a convenience; the query below reports a lost connection. */
+        }
+        await runQuery();
+        const status = $("#query-status");
+        if (!status.classList.contains("error")) say(status, `${message} ${status.textContent}`, false);
       }
 
       function connected(session) {
@@ -274,6 +446,31 @@
         } finally {
           busy(form, false, { idle: "Sign in", busy: "Signing in..." });
         }
+      });
+
+      $("#new-document").addEventListener("click", () => {
+        const form = $("#query");
+        const collection = form.collection.value.trim();
+        if (!collection) {
+          say($("#query-status"), "Enter the table to add a document to.", true);
+          form.collection.focus();
+          return;
+        }
+        openEditor("insert", collection);
+      });
+
+      $("#editor").addEventListener("submit", (event) => {
+        event.preventDefault();
+        submitEditor();
+      });
+
+      $("#editor-cancel").addEventListener("click", () => $("#editor-dialog").close());
+      /* A commit cannot be called back, so keep the dialog until it is known how it went. */
+      $("#editor-dialog").addEventListener("cancel", (event) => {
+        if (editing?.saving) event.preventDefault();
+      });
+      $("#editor-dialog").addEventListener("close", () => {
+        if (!editing?.saving) editing = null;
       });
 
       $("#logout").addEventListener("click", async () => {

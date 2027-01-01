@@ -4,6 +4,7 @@ import json
 from typing import Any
 
 import pytest
+import requests
 import responses
 
 from gitdb import CacheEntry, GitDb, MemoryCache, NullCache, ValidationError
@@ -168,11 +169,141 @@ def test_at_pins_reads_to_a_commit(db: GitDb) -> None:
     pinned = db.at("commit7")
     assert pinned.read_only is True
     responses.add(
-        responses.GET, f"{RAW}/{REPO}/commit7/{ADA}", json={"_id": "ada", "name": "old"}, status=200
+        responses.GET,
+        contents_url(ADA),
+        json=contents_payload(ADA, {"_id": "ada", "name": "old"}),
+        status=200,
     )
     assert pinned.collection("users").get("ada")["name"] == "old"
+    assert responses.calls[0].request.params == {"ref": "commit7"}
+    assert RAW not in responses.calls[0].request.url
     with pytest.raises(ValidationError):
         db.at("")
+
+
+@pytest.mark.parametrize("view_kind", ["ref", "at", "snapshot"])
+@responses.activate
+def test_anonymous_pinned_views_use_raw_and_fresh_uses_contents(
+    view_kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(requests.utils, "get_netrc_auth", lambda url: None)
+    if view_kind == "ref":
+        pinned = GitDb(REPO, ref="commit7")
+    else:
+        db = GitDb(REPO, read_only=True).on_branch("other")
+        if view_kind == "snapshot":
+            responses.add(
+                responses.GET,
+                f"{API}/repos/{REPO}/git/ref/heads/other",
+                json={"object": {"sha": "commit7"}},
+                status=200,
+            )
+            pinned = db.snapshot()
+        else:
+            pinned = db.at("commit7")
+    responses.add(
+        responses.GET, f"{RAW}/{REPO}/commit7/{ADA}", json={"_id": "ada", "name": "raw"}, status=200
+    )
+    responses.add(
+        responses.GET,
+        contents_url(ADA),
+        json=contents_payload(ADA, {"_id": "ada", "name": "fresh"}),
+        status=200,
+    )
+    users = pinned.collection("users")
+    assert users.get("ada")["name"] == "raw"
+    assert users.get("ada", fresh=True)["name"] == "fresh"
+    assert responses.calls[-1].request.params == {"ref": "commit7"}
+    assert len(responses.calls) == (3 if view_kind == "snapshot" else 2)
+
+
+@pytest.mark.parametrize("credential", ["token", "auth", "session", "empty_session", "netrc"])
+@responses.activate
+def test_pinned_private_or_custom_transport_uses_contents(
+    credential: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def netrc_auth(url: str) -> tuple[str, str] | None:
+        return ("user", "password") if credential == "netrc" else None
+
+    monkeypatch.setattr(requests.utils, "get_netrc_auth", netrc_auth)
+    monkeypatch.setattr(requests.sessions, "get_netrc_auth", netrc_auth)
+    options: dict[str, Any] = {}
+    if credential == "token":
+        options["token"] = "test-token"
+    elif credential == "auth":
+        options["auth"] = requests.auth.HTTPBasicAuth("user", "password")
+    elif credential in {"session", "empty_session"}:
+        session = requests.Session()
+        if credential == "session":
+            session.headers["Authorization"] = "******"
+        options["session"] = session
+    db = GitDb(REPO, read_only=True, **options).on_branch("other").at("commit7")
+    responses.add(
+        responses.GET,
+        contents_url(ADA),
+        json=contents_payload(ADA, {"_id": "ada", "name": "private"}),
+        status=200,
+    )
+    assert db.collection("users").get("ada")["name"] == "private"
+    request = responses.calls[0].request
+    assert request.params == {"ref": "commit7"}
+    if credential != "empty_session":
+        assert request.headers.get("Authorization")
+
+
+@responses.activate
+def test_pinned_view_rechecks_shared_session_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(requests.utils, "get_netrc_auth", lambda url: None)
+    db = GitDb(REPO, ref="commit7")
+    view = db.at("commit8")
+    db.client.session.headers["Authorization"] = "******"
+    responses.add(
+        responses.GET,
+        contents_url(ADA),
+        json=contents_payload(ADA, {"_id": "ada"}),
+        status=200,
+    )
+    assert view.collection("users").get("ada") == {"_id": "ada"}
+    assert responses.calls[0].request.params == {"ref": "commit8"}
+    assert responses.calls[0].request.headers["Authorization"] == "******"
+
+
+@responses.activate
+def test_anonymous_enterprise_pinned_view_uses_configured_api() -> None:
+    api_url = "https://github.example.com/api/v3"
+    db = GitDb(REPO, api_url=api_url, ref="commit7")
+    endpoint = f"{api_url}/repos/{REPO}/contents/{ADA}"
+    responses.add(responses.GET, endpoint, json=contents_payload(ADA, {"_id": "ada"}), status=200)
+    assert db.collection("users").get("ada") == {"_id": "ada"}
+    assert responses.calls[0].request.url == f"{endpoint}?ref=commit7"
+
+
+@responses.activate
+def test_pinned_view_with_custom_raw_url_uses_contents() -> None:
+    db = GitDb(REPO, raw_url="https://raw.example.com", ref="commit7")
+    responses.add(
+        responses.GET, contents_url(ADA), json=contents_payload(ADA, {"_id": "ada"}), status=200
+    )
+    assert db.collection("users").get("ada") == {"_id": "ada"}
+    assert responses.calls[0].request.params == {"ref": "commit7"}
+
+
+@responses.activate
+def test_enterprise_pinned_reads_stay_on_the_configured_api() -> None:
+    api_url = "https://github.example.com/api/v3"
+    db = GitDb(REPO, token="test-token", api_url=api_url).at("commit7")
+    endpoint = f"{api_url}/repos/{REPO}/contents/{ADA}"
+    responses.add(
+        responses.GET,
+        endpoint,
+        json=contents_payload(ADA, {"_id": "ada", "name": "old"}),
+        status=200,
+    )
+    assert db.collection("users").get("ada")["name"] == "old"
+    request = responses.calls[0].request
+    assert request.url == f"{endpoint}?ref=commit7"
+    assert request.params == {"ref": "commit7"}
+    assert request.headers.get("Authorization")
 
 
 @responses.activate
@@ -199,7 +330,10 @@ def test_a_view_does_not_reuse_the_parent_cache(db: GitDb) -> None:
     )
     assert db.collection("users").get("ada")["name"] == "head"
     responses.add(
-        responses.GET, f"{RAW}/{REPO}/commit7/{ADA}", json={"_id": "ada", "name": "old"}, status=200
+        responses.GET,
+        contents_url(ADA),
+        json=contents_payload(ADA, {"_id": "ada", "name": "old"}),
+        status=200,
     )
     assert db.at("commit7").collection("users").get("ada")["name"] == "old"
 

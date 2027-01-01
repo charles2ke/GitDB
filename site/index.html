@@ -6,7 +6,7 @@
     <title>GitDb Server</title>
     <meta
       name="description"
-      content="Browse and query a GitDb repository straight from the browser, or try the demo."
+      content="Browse, query and edit a GitDb repository straight from the browser, or try the demo."
     />
     <style>
       :root {
@@ -106,6 +106,28 @@
       tr:last-child td { border-bottom: none; }
       tr:nth-child(odd) td { background: rgba(127, 127, 127, .04); }
       tr:hover td { background: var(--accent-soft); }
+      .toolbar { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
+      .toolbar:not(:has(button:not(.hidden))) { display: none; }
+      .row-actions { display: flex; gap: .35rem; }
+      .row-actions button { padding: .1rem .5rem; border: 1px solid var(--line); border-radius: 6px;
+                            background: var(--surface); color: var(--accent); cursor: pointer;
+                            font: 600 .75rem system-ui, sans-serif; }
+      .row-actions button.danger { color: var(--error); }
+      dialog { width: min(44rem, calc(100% - 2rem)); max-height: calc(100% - 2rem); padding: 1.25rem;
+               border: 1px solid var(--line); border-radius: var(--radius); overflow: auto;
+               background: var(--surface); color: var(--text); box-shadow: var(--shadow); }
+      dialog::backdrop { background: rgba(0, 0, 0, .45); }
+      dialog h2 { margin: 0 0 1rem; font-size: 1.1rem; overflow-wrap: anywhere; }
+      #editor { display: block; }
+      #editor label { margin-bottom: .75rem; }
+      #editor input, #editor textarea { width: 100%; }
+      textarea { min-height: 16rem; padding: .6rem .65rem; border: 1px solid var(--line); border-radius: 8px;
+                 background: var(--surface); color: var(--text); resize: vertical;
+                 font: 400 .82rem/1.5 ui-monospace, monospace; tab-size: 2; }
+      textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); outline: none; }
+      textarea[readonly] { color: var(--muted); min-height: 8rem; }
+      #editor .actions { justify-content: flex-end; margin-top: 1rem; }
+      button.primary.danger { background: var(--error); border-color: var(--error); }
       .status { margin: .75rem 0 0; color: var(--muted); }
       .status:empty { margin: 0; }
       .error { color: var(--error) !important; }
@@ -144,7 +166,9 @@
         input { width: 100%; min-width: 0; font-size: 16px; min-height: 2.75rem; }
         button.primary, button.secondary { width: 100%; min-height: 2.75rem; }
         header button.primary { width: auto; min-height: 0; padding: .4rem .9rem; }
-        .examples button { min-height: 2.5rem; }
+        .examples button, .row-actions button { min-height: 2.5rem; }
+        .row-actions button { padding: .1rem .75rem; }
+        textarea { font-size: 16px; }
         .table-wrap { max-height: none; }
         #login { max-width: min(28rem, calc(100% - 2rem)); margin: 1rem auto; padding: 1.25rem; }
         #login .actions button { flex: 1 1 100%; }
@@ -170,7 +194,7 @@
 
     <form id="login" class="panel">
       <h2>Open a repository</h2>
-      <p class="lead">Browse and query a GitDb repository straight from your browser.</p>
+      <p class="lead">Browse, query and edit a GitDb repository straight from your browser.</p>
       <label>Repository <input name="repo" placeholder="owner/name" required autocomplete="off" /></label>
       <label>Token <input name="token" type="password" placeholder="github_pat_... (optional for public repositories)" autocomplete="off" /></label>
       <label>Branch <input name="branch" value="main" autocomplete="off" /></label>
@@ -182,14 +206,15 @@
       <p id="login-status" class="status" role="status" aria-live="polite"></p>
       <p class="note">
         The demo needs no repository or token: it browses sample tables served
-        by a demo server that runs inside this page.
+        by a demo server that runs inside this page. Edits last until you reload.
       </p>
       <p class="note">
         This page runs entirely in your browser and talks to the GitHub REST API
         directly. The token is kept in memory for this tab only: it is never
         stored and never sent anywhere but api.github.com. The repository,
         branch and data root are remembered in this browser so you do not have
-        to retype them.
+        to retype them. Editing needs a token with Contents: Read and write
+        permission; every save is a commit on the branch.
       </p>
     </form>
 
@@ -220,11 +245,31 @@
         </form>
         <p id="query-status" class="status" role="status" aria-live="polite"></p>
         <p id="query-empty" class="empty hidden"></p>
-        <button id="show-full" class="secondary hidden" type="button" aria-pressed="false">Show full values</button>
+        <div class="toolbar">
+          <button id="new-document" class="secondary hidden" type="button">New document</button>
+          <button id="show-full" class="secondary hidden" type="button" aria-pressed="false">Show full values</button>
+        </div>
         <div class="table-wrap"><table id="results"></table></div>
       </section>
     </main>
 
+    <dialog id="editor-dialog" aria-labelledby="editor-title">
+      <form id="editor">
+        <h2 id="editor-title"></h2>
+        <label id="editor-id">Id
+          <input name="document_id" placeholder="(generated)" autocomplete="off" />
+        </label>
+        <label>Document (JSON) <textarea name="text" spellcheck="false" required></textarea></label>
+        <label>Commit message <input name="message" autocomplete="off" /></label>
+        <p id="editor-status" class="status" role="status" aria-live="polite"></p>
+        <div class="actions">
+          <button id="editor-cancel" class="secondary" type="button">Cancel</button>
+          <button class="primary" type="submit"></button>
+        </div>
+      </form>
+    </dialog>
+
+    <script src="documents.js" defer></script>
     <script src="demo/server.js" defer></script>
     <script>
       const $ = (selector) => document.querySelector(selector);
@@ -254,24 +299,28 @@
         }
       }
 
-      async function github(path, { raw = false, allow404 = false } = {}) {
+      async function github(path, { raw = false, allow404 = false, method = "GET", body } = {}) {
         const headers = {
           Accept: raw ? "application/vnd.github.raw" : "application/vnd.github+json",
           "X-GitHub-Api-Version": "2022-11-28",
         };
         if (session.token) headers.Authorization = "Bearer " + session.token;
+        if (body !== undefined) headers["Content-Type"] = "application/json";
         const url = `https://api.github.com${path}`;
         /* The demo sends the same requests to the demo server inside this page. */
+        const options = { method, headers };
+        if (body !== undefined) options.body = JSON.stringify(body);
+        /* Revalidate: api.github.com lets browsers reuse answers for a minute, hiding edits. */
         const response = await (session.demo
-          ? GitDbDemo.fetch(url, { headers })
-          : fetch(url, { headers }));
+          ? GitDbDemo.fetch(url, options)
+          : fetch(url, { ...options, cache: "no-cache" }));
         if (response.status === 404 && allow404) return null;
         if (!response.ok) {
           const payload = await response.json().catch(() => ({}));
           const detail = payload.message || response.statusText;
           throw new GitHubError(
             response.status === 401 || response.status === 403
-              ? `${detail} (check the token and its Contents: Read permission)`
+              ? `${detail} (check the token and its Contents: ${method === "GET" ? "Read" : "Read and write"} permission)`
               : detail,
             response.status,
           );
@@ -344,16 +393,13 @@
         return documents.filter((document_) => document_ !== null);
       }
 
-      /** The index key of a value: strings verbatim, everything else as JSON. */
-      function indexKey(value) {
-        return typeof value === "string" ? value : JSON.stringify(value);
-      }
-
       function matches(document_, field, value) {
         const stored = document_[field];
         if (stored === undefined) return false;
         const candidates = Array.isArray(stored) ? stored : [stored];
-        return candidates.some((item) => indexKey(item) === value);
+        // indexKey() writes large numbers like a float (1e+16); Python writes integers out.
+        return candidates.some((item) => GitDbDocuments.indexKey(item) === value
+          || (Number.isInteger(item) && String(BigInt(item)) === value));
       }
 
       /**
@@ -371,6 +417,111 @@
         }
         const documents = await readDocuments(entries);
         return documents.filter((document_) => matches(document_, field, value)).slice(0, limit);
+      }
+
+      function repoPath(path) {
+        return `/repos/${session.repo}/git/${path.split("/").map(encodeURIComponent).join("/")}`;
+      }
+
+      /** The latest commit and every file below the data root: relative path -> blob sha. */
+      async function readHead() {
+        const head = (await github(repoPath(`ref/heads/${session.branch}`))).object.sha;
+        let tree = (await github(repoPath(`commits/${head}`))).tree.sha;
+        const listTree = async (sha, recursive = false) => {
+          const listing = await github(repoPath(`trees/${sha}`) + (recursive ? "?recursive=1" : ""));
+          if (listing.truncated) throw new Error("This repository is too large to edit here.");
+          return listing.tree;
+        };
+        for (const component of session.root ? session.root.split("/") : []) {
+          const entry = (await listTree(tree)).find((item) => item.path === component);
+          if (!entry) return { head, files: new Map() };
+          if (entry.type !== "tree") throw new Error("The data root is not a directory.");
+          tree = entry.sha;
+        }
+        const blobs = (await listTree(tree, true)).filter((entry) => entry.type === "blob");
+        return { head, files: new Map(blobs.map((entry) => [entry.path, entry.sha])) };
+      }
+
+      async function readFile(files, path) {
+        const text = await github(repoPath(`blobs/${files.get(path)}`), { raw: true });
+        return GitDbDocuments.parse(text, path);
+      }
+
+      function documentPaths(files) {
+        return [...files.keys()].filter(
+          (path) => path.endsWith(".json") && path.includes("/") && !DERIVED.includes(path.split("/")[0]),
+        );
+      }
+
+      function pathOf(files, collection, id) {
+        return documentPaths(files).find(
+          (path) => path.startsWith(`${collection}/`) && path.endsWith(`/${id}.json`),
+        );
+      }
+
+      /** Read a document for editing, with the blob sha that a later save must still find. */
+      async function openDocument(collection, id) {
+        const { files } = await readHead();
+        const path = pathOf(files, collection, id);
+        if (!path) throw new Error(`${collection}/${id} does not exist any more.`);
+        return { document: await readFile(files, path), sha: files.get(path) };
+      }
+
+      /**
+       * Commit one change: a new document (no `sha`), an edited one, or a removed
+       * one (`body` null). Its indexes and manifest change in the same commit.
+       */
+      async function commitDocument({ collection, id, body, sha, message }) {
+        for (let attempt = 0; ; attempt++) {
+          const { head, files } = await readHead();
+          let path = pathOf(files, collection, id);
+          if (!sha && path) throw new Error(`${collection}/${id} already exists.`);
+          if (sha && files.get(path) !== sha) {
+            throw new Error("The document changed since you opened it. Reopen it to edit the current version.");
+          }
+          const expectedPath = GitDbDocuments.newPath(documentPaths(files), collection, id);
+          if (path && path !== expectedPath) {
+            throw new Error(`cannot tell how this repository shards its documents (see ${path})`);
+          }
+          path ??= expectedPath;
+          const now = new Date().toISOString().slice(0, 19) + "Z";
+          const existing = sha && body ? await readFile(files, path) : null;
+          const document_ = body && GitDbDocuments.withMetadata(id, body, existing, now);
+          const changes = new Map([[path, document_]]);
+          const indexes = `_index/${collection}/`;
+          const manifest = `_manifest/${collection}.json`;
+          for (const file of files.keys()) {
+            if (file.startsWith(indexes) && file.endsWith(".json")) {
+              const field = file.slice(indexes.length, -5);
+              const index = await readFile(files, file);
+              changes.set(file, GitDbDocuments.applyIndex(index, collection, field, id, document_, now));
+            } else if (file === manifest) {
+              const current = await readFile(files, file);
+              changes.set(file, GitDbDocuments.applyManifest(current, collection, id, document_, now));
+            }
+          }
+          const post = (path_, payload) => github(repoPath(path_), { method: "POST", body: payload });
+          const tree = await post("trees", {
+            base_tree: (await github(repoPath(`commits/${head}`))).tree.sha,
+            tree: [...changes].map(([file, value]) => ({
+              path: joinPath(session.root, file),
+              mode: "100644",
+              type: "blob",
+              ...(value ? { content: GitDbDocuments.serialize(value) } : { sha: null }),
+            })),
+          });
+          const commit = await post("commits", { message, tree: tree.sha, parents: [head] });
+          try {
+            /* Never forced, so a commit made in the meantime is not lost: start over from it. */
+            await github(repoPath(`refs/heads/${session.branch}`), {
+              method: "PATCH",
+              body: { sha: commit.sha, force: false },
+            });
+            return;
+          } catch (error) {
+            if (error.status !== 422 || attempt >= 2) throw error;
+          }
+        }
       }
 
       /** Union of the document keys, metadata columns first. */
@@ -452,16 +603,41 @@
         return element;
       }
 
-      function showResults(columns, documents) {
+      /** Edit and Delete buttons for one row; documents without an id cannot be addressed. */
+      function rowActions(collection, id) {
+        const element = document.createElement("td");
+        const group = document.createElement("div");
+        group.className = "row-actions";
+        for (const [mode, text] of typeof id === "string" ? [["edit", "Edit"], ["delete", "Delete"]] : []) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.textContent = text;
+          button.classList.toggle("danger", mode === "delete");
+          button.setAttribute("aria-label", `${text} ${id}`);
+          button.addEventListener("click", () => openEditor(mode, collection, id));
+          group.append(button);
+        }
+        element.append(group);
+        return element;
+      }
+
+      /** Without a token GitHub refuses every write, so do not offer any. */
+      function canEdit() {
+        return Boolean(session.demo || session.token);
+      }
+
+      function showResults(columns, documents, collection) {
         const table = $("#results");
         table.replaceChildren();
         $("#show-full").classList.toggle("hidden", !documents.length);
         if (!documents.length) return;
         const head = document.createElement("tr");
+        if (canEdit()) head.append(cell("th", "Actions"));
         for (const column of columns) head.append(cell("th", column));
         table.append(head);
         for (const document_ of documents) {
           const row = document.createElement("tr");
+          if (canEdit()) row.append(rowActions(collection, document_._id));
           for (const column of columns) row.append(cell("td", document_[column]));
           table.append(row);
         }
@@ -472,6 +648,8 @@
         return Number.isFinite(limit) ? Math.max(1, Math.min(Math.trunc(limit), MAX_LIMIT)) : 50;
       }
 
+      let queryQueued = false;
+
       async function runQuery() {
         const form = $("#query");
         const status = $("#query-status");
@@ -479,7 +657,14 @@
         const collection = form.collection.value.trim();
         const field = form.field.value.trim();
         const limit = boundedLimit(form.limit.value);
-        if (!collection || querying) return;
+        if (querying) {
+          queryQueued = true;
+          return;
+        }
+        if (!collection) {
+          busy(form, false, { idle: "Run query", busy: "Running..." });
+          return;
+        }
         querying = true;
         busy(form, true, { idle: "Run query", busy: "Running..." });
         empty.classList.add("hidden");
@@ -488,7 +673,7 @@
           const documents = field
             ? await findBy(collection, field, form.value.value, limit)
             : await readDocuments((await listEntries(collection)).slice(0, limit));
-          showResults(columnsOf(documents), documents);
+          showResults(columnsOf(documents), documents, collection);
           say(status, `${documents.length} document(s) in ${collection}.`, false);
           if (!documents.length) {
             say(
@@ -510,8 +695,108 @@
           say(status, error.message, true);
         } finally {
           querying = false;
-          busy(form, false, { idle: "Run query", busy: "Running..." });
+          if (queryQueued) {
+            queryQueued = false;
+            await runQuery();
+          } else {
+            busy(form, false, { idle: "Run query", busy: "Running..." });
+          }
         }
+      }
+
+      /** The change being made in the editor dialog. */
+      let editing = null;
+
+      const EDITOR_LABELS = {
+        insert: { title: "New document in", idle: "Create", busy: "Creating...", done: "Created" },
+        edit: { title: "Edit", idle: "Save", busy: "Saving...", done: "Saved" },
+        delete: { title: "Delete", idle: "Delete", busy: "Deleting...", done: "Deleted" },
+      };
+
+      async function openEditor(mode, collection, id = "") {
+        const form = $("#editor");
+        const labels = EDITOR_LABELS[mode];
+        const submit = form.querySelector("button.primary");
+        editing = { mode, collection, id };
+        const change = editing;
+        form.reset();
+        form.text.value = mode === "insert" ? "{\n  \n}" : "";
+        form.text.readOnly = mode !== "insert";
+        form.message.placeholder = `${mode === "edit" ? "update" : mode} ${collection}/${id || "(id)"}`;
+        $("#editor-title").textContent = `${labels.title} ${collection}${id && `/${id}`}`;
+        $("#editor-id").classList.toggle("hidden", mode !== "insert");
+        submit.textContent = labels.idle;
+        submit.classList.toggle("danger", mode === "delete");
+        submit.disabled = mode !== "insert";
+        say($("#editor-status"), mode === "insert" ? "" : "Loading...", false);
+        $("#editor-dialog").showModal();
+        if (mode === "insert") return;
+        try {
+          const opened = await openDocument(collection, id);
+          if (editing !== change) return; /* closed, or another document opened meanwhile */
+          change.sha = opened.sha;
+          form.text.value = GitDbDocuments.serialize(GitDbDocuments.editable(opened.document)).trimEnd();
+          form.text.readOnly = mode === "delete";
+          submit.disabled = false;
+          say($("#editor-status"), "", false);
+          (mode === "delete" ? form.message : form.text).focus();
+        } catch (error) {
+          if (editing === change) say($("#editor-status"), error.message, true);
+        }
+      }
+
+      async function submitEditor() {
+        const form = $("#editor");
+        const change = editing;
+        const { mode, collection, sha } = change;
+        const labels = EDITOR_LABELS[mode];
+        const id = mode === "insert" ? form.document_id.value.trim() : change.id;
+        change.saving = true;
+        busy(form, true, labels);
+        say($("#editor-status"), labels.busy, false);
+        try {
+          if (id && !GitDbDocuments.isValidName(id)) {
+            throw new Error("An id is letters, digits, '.', '_' and '-', starting with a letter or digit.");
+          }
+          const saved = id || GitDbDocuments.newId();
+          const body = mode === "delete" ? null : GitDbDocuments.parse(form.text.value);
+          const verb = mode === "edit" ? "update" : mode;
+          const message = form.message.value.trim() || `${verb} ${collection}/${saved}`;
+          await commitDocument({ collection, id: saved, body, sha, message });
+          if (editing === change) {
+            editing = null;
+            form.reset();
+            say($("#editor-status"), "", false);
+            busy(form, false, labels);
+            $("#editor-dialog").close();
+          }
+          await refresh(collection, `${labels.done} ${collection}/${saved}.`);
+        } catch (error) {
+          if (editing === change) say($("#editor-status"), error.message, true);
+        } finally {
+          if (editing === change) {
+            change.saving = false;
+            busy(form, false, labels);
+          }
+        }
+      }
+
+      /** Show the table that was edited, keeping the query when it is about that table. */
+      async function refresh(collection, message) {
+        const form = $("#query");
+        if (form.collection.value.trim() !== collection) {
+          form.collection.value = collection;
+          form.field.value = "";
+          form.value.value = "";
+        }
+        try {
+          showCollections(await listCollections());
+        } catch {
+          /* The table list is only a convenience; the query below reports a lost connection. */
+        }
+        await runQuery();
+        const status = $("#query-status");
+        if (!status.classList.contains("error")) say(status, `${message} ${status.textContent}`, false);
       }
 
       function connected(collections) {
@@ -522,6 +807,7 @@
         $("#workspace").classList.remove("hidden");
         $("#logout").classList.remove("hidden");
         showCollections(collections);
+        $("#new-document").classList.toggle("hidden", !canEdit());
         $("#examples").classList.toggle("hidden", !session.demo);
         if (session.demo) {
           say(
@@ -534,11 +820,11 @@
       }
 
       /**
-       * Settles once demo/server.js has run or failed to load. The script is deferred
+       * Settles once the deferred scripts have run or failed to load. They are deferred
        * so that the sign-in form gets its handlers before anything is downloaded:
        * submitted natively, the form would put the token in the URL.
        */
-      const demoLoaded = new Promise((resolve) => {
+      const scriptsLoaded = new Promise((resolve) => {
         if (document.readyState === "loading") {
           document.addEventListener("DOMContentLoaded", resolve, { once: true });
         } else {
@@ -553,7 +839,7 @@
         busy(form, true, label, $("#try-demo"));
         say($("#login-status"), "Starting the demo...", false);
         try {
-          await demoLoaded;
+          await scriptsLoaded;
           if (!window.GitDbDemo) throw new Error("The demo server could not be loaded.");
           session = { ...(await GitDbDemo.open()), token: "", demo: true };
           const collections = await listCollections();
@@ -588,6 +874,7 @@
         busy(form, true, { idle: "Sign in", busy: "Signing in..." });
         say($("#login-status"), "Signing in...", false);
         try {
+          await scriptsLoaded;
           const collections = await listCollections();
           form.token.value = "";
           say($("#login-status"), "", false);
@@ -607,6 +894,31 @@
         const expanded = event.currentTarget.getAttribute("aria-pressed") !== "true";
         event.currentTarget.setAttribute("aria-pressed", String(expanded));
         $(".table-wrap").classList.toggle("show-full", expanded);
+      });
+
+      $("#new-document").addEventListener("click", () => {
+        const form = $("#query");
+        const collection = form.collection.value.trim();
+        if (!GitDbDocuments.isValidName(collection)) {
+          say($("#query-status"), "Enter the table to add a document to.", true);
+          form.collection.focus();
+          return;
+        }
+        openEditor("insert", collection);
+      });
+
+      $("#editor").addEventListener("submit", (event) => {
+        event.preventDefault();
+        submitEditor();
+      });
+
+      $("#editor-cancel").addEventListener("click", () => $("#editor-dialog").close());
+      /* A commit cannot be called back, so keep the dialog until it is known how it went. */
+      $("#editor-dialog").addEventListener("cancel", (event) => {
+        if (editing?.saving) event.preventDefault();
+      });
+      $("#editor-dialog").addEventListener("close", () => {
+        if (!editing?.saving) editing = null;
       });
 
       $("#logout").addEventListener("click", () => {

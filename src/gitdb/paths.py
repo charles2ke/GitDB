@@ -60,6 +60,33 @@ class PathResolver:
         validate_name(collection)
         return self._under_root(MANIFEST_DIR, f"{collection}.json")
 
+    def locate(self, path: str) -> tuple[str, str] | None:
+        """Return the ``(collection, id)`` stored at ``path``, or None for any other file."""
+        prefix = f"{self.root}/" if self.root else ""
+        if not path.startswith(prefix):
+            return None
+        collection = path[len(prefix) :].split("/", 1)[0]
+        doc_id = self.id_from_path(path)
+        if doc_id is None or collection in (INDEX_DIR, MANIFEST_DIR):
+            return None
+        try:
+            expected = self.document_path(collection, doc_id)
+        except ValidationError:
+            return None
+        return (collection, doc_id) if expected == path else None
+
+    def locate_derived(self, path: str) -> tuple[str, str | None] | None:
+        """Return ``(collection, field)`` of an index, ``(collection, None)`` of a manifest."""
+        prefix = f"{self.root}/" if self.root else ""
+        if not path.startswith(prefix) or not path.endswith(".json"):
+            return None
+        parts = path[len(prefix) : -len(".json")].split("/")
+        if len(parts) == 3 and parts[0] == INDEX_DIR:
+            return parts[1], parts[2]
+        if len(parts) == 2 and parts[0] == MANIFEST_DIR:
+            return parts[1], None
+        return None
+
     @staticmethod
     def id_from_path(path: str) -> str | None:
         name = path.rsplit("/", 1)[-1]
