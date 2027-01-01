@@ -153,7 +153,9 @@ def _shards(db: GitDb, paths: Sequence[str]) -> PathResolver:
     return resolver
 
 
-def _editable(db: GitDb, collection: str, head: str) -> tuple[GitDb, dict[str, str]]:
+def _editable(
+    db: GitDb, collection: str, head: str, *, inserting: bool = False
+) -> tuple[GitDb, dict[str, str]]:
     """Return a client that writes ``collection`` the way it is stored, and its blob shas.
 
     Shards, indexes and manifests are settings of whoever wrote the data, so they
@@ -188,6 +190,12 @@ def _editable(db: GitDb, collection: str, head: str) -> tuple[GitDb, dict[str, s
         if entry["type"] == "blob" and str(entry["path"]).endswith(".json")
     }
     documents = [path for path in blobs if "/" in path and not path.startswith("_")]
+    if inserting and not documents:
+        raise HTTPException(
+            status_code=409,
+            detail="cannot tell how this repository shards its documents; "
+            "create a document with your configured GitDb client first",
+        )
     view = db.on_branch(db.branch)
     view.batch_retries = 0
     view.paths = _shards(db, documents)
@@ -204,10 +212,12 @@ def _editable(db: GitDb, collection: str, head: str) -> tuple[GitDb, dict[str, s
     return view, {root + path: sha for path, sha in blobs.items()}
 
 
-def _open(db: GitDb, collection: str, doc_id: str, head: str) -> tuple[GitDb, str | None]:
+def _open(
+    db: GitDb, collection: str, doc_id: str, head: str, *, inserting: bool = False
+) -> tuple[GitDb, str | None]:
     """Return a client to edit a document with, and the blob sha it is stored under."""
     db.document_path(collection, doc_id)  # rejects bad names before any request
-    view, blobs = _editable(db, collection, head)
+    view, blobs = _editable(db, collection, head, inserting=inserting)
     return view, blobs.get(view.document_path(collection, doc_id))
 
 
@@ -232,7 +242,7 @@ def _insert(
     doc_id = doc_id or new_id()
     for attempt in range(db.batch_retries + 1):
         head = db.resolve_ref(refresh=True)
-        view, _ = _open(db, collection, doc_id, head)
+        view, _ = _open(db, collection, doc_id, head, inserting=True)
         batch = view.batch(message or f"insert {collection}/{doc_id}")
         batch.put(collection, doc_id, document, absent=True)
         try:

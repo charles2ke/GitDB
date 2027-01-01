@@ -39,7 +39,9 @@ returned documents.
 **New document**, **Edit** and **Delete** open a dialog with the document as JSON
 and a commit message. Each save is one commit that also updates the index and
 manifest files found in the repository. A document that changed since it was
-opened is not overwritten.
+opened is not overwritten. A new document is refused while the data root holds no
+documents, because the shard layout cannot be inferred; create the first one with
+your configured GitDb client.
 
 To enforce [schemas](../../README.md#schemas) on edits, build the app with them:
 

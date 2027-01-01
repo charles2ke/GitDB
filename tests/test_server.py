@@ -219,6 +219,7 @@ def test_edit_discovery_rejects_missing_tree_object(github: FakeGitHub, client: 
 def test_edits_round_trip_with_metadata_and_messages(
     github: FakeGitHub, client: TestClient
 ) -> None:
+    github.commit({"data/users/bob.json": {}})
     sign_in(client)
     created = edit(client, "insert", id="ada", text='{"n": 9007199254740993, "_rev": 40}')
     assert created.status_code == 201
@@ -334,6 +335,7 @@ def test_edit_retry_preserves_document_guard(
     github: FakeGitHub, client: TestClient, action: str
 ) -> None:
     path = "data/users/ada.json"
+    github.commit({"data/users/bob.json": {}})
     if action != "insert":
         github.commit({path: {"n": 1}})
     sign_in(client)
@@ -386,6 +388,23 @@ def test_edits_refuse_an_unclear_layout(github: FakeGitHub, client: TestClient) 
     assert "shards" in response.json()["detail"]
 
 
+@pytest.mark.parametrize("emptied", [False, True])
+def test_edits_refuse_to_guess_the_layout_without_documents(
+    github: FakeGitHub, client: TestClient, emptied: bool
+) -> None:
+    sign_in(client)
+    if emptied:
+        github.commit({"data/users/ad/ada.json": {}})
+        sha = open_document(client, "ada").json()["sha"]
+        assert edit(client, "delete", id="ada", sha=sha).status_code == 200
+    writes = github.writes()
+    response = edit(client, "insert", id="ada", text="{}")
+    assert response.status_code == 409
+    assert "shards" in response.json()["detail"]
+    assert github.writes() == writes
+    assert open_document(client, "ada").status_code == 404
+
+
 @pytest.mark.parametrize(
     ("payload", "status"),
     [
@@ -402,6 +421,7 @@ def test_edits_reject_bad_documents(
     github: FakeGitHub, payload: dict[str, Any], status: int
 ) -> None:
     schemas = {"users": {"properties": {"n": {"type": "integer"}}}}
+    github.commit({"data/users/bob.json": {}})
     with TestClient(SERVER.create_app(schemas=schemas)) as client:
         assert edit(client, "insert", **payload).status_code in (401, status)
         sign_in(client)
