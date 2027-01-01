@@ -639,6 +639,31 @@ pytest -q
 Tests mock every HTTP call with `responses` (and `respx` for the async client);
 the suite never touches the network.
 
+## Production readiness
+
+GitDb is alpha software, not a certified enterprise service. The example
+applications are for local use, not production deployments. Before using the
+library in production, assess your own security, reliability and operational
+requirements. Current status:
+
+| Area | Status |
+| --- | --- |
+| Dependencies | Version floors are declared; latest versions and the absence of high/critical advisories must be checked regularly. |
+| Dependency pinning | Library requirements are ranges, not a reproducible application lock. Consumers must lock their resolved dependencies. |
+| CI | PRs run lint, type checks and tests; confirm the checks for the specific commit before merging. |
+| Tests | Core paths have tests; coverage thresholds and load tests are not established. |
+| Secrets | Supply tokens through a secret manager or environment; repository history has not been independently certified secret-free. See [SECURITY.md](SECURITY.md). |
+| Security | GitHub enforces repository permissions; GitDb does not implement document-level authorization. A complete security review and scanning configuration still need verification. |
+| Observability | No built-in metrics, health endpoint or error tracking; the embedding application must provide these. |
+| Environments | The library takes explicit constructor options; separate repositories, branches and credentials for development, staging and production are the deployer's responsibility. |
+| Documentation | Setup and architecture are in this README; see [CONTRIBUTING.md](CONTRIBUTING.md), [LICENSE](LICENSE) and [SECURITY.md](SECURITY.md). A production deployment guide is not yet available. |
+| Releases | Version and changelog are maintained; reproducible release builds and a documented release procedure are not established. |
+| Reliability | Clients provide configurable timeouts, retries and `close()` / `aclose()`; graceful shutdown of a host application and workload-specific load validation remain the deployer's responsibility. |
+
+The examples use `GITHUB_TOKEN` and `GITDB_REPO`; some also accept
+`GITDB_BRANCH` (default `main`). The library itself takes these values as
+constructor arguments rather than reading those environment variables.
+
 ## Project links
 
 - [Examples guide](examples/README.md) — runnable CLI, import, index, snapshot,

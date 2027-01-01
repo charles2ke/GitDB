@@ -1,0 +1,47 @@
+version: 2
+updates:
+  # Python dependencies declared in pyproject.toml. GitDb is a library, so its
+  # requirements are expressed as minimum versions rather than pins. Using
+  # "increase-if-necessary" keeps those ranges flexible: Dependabot only edits
+  # a specifier when a new release falls outside it (and still raises security
+  # update PRs when Dependabot security updates are enabled for the repo).
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    versioning-strategy: "increase-if-necessary"
+    open-pull-requests-limit: 10
+    groups:
+      python-dependencies:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+
+  - package-ecosystem: "pip"
+    directories:
+      - "/examples"
+      - "/examples/server"
+      - "/examples/webapp"
+    schedule:
+      interval: "weekly"
+    versioning-strategy: "increase"
+    open-pull-requests-limit: 10
+    groups:
+      example-dependencies:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 10
+    groups:
+      github-actions:
+        patterns:
+          - "*"

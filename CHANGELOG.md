@@ -8,6 +8,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Contribution and security reporting guidance, plus a production-readiness
+  status and explicit limitations for the example server.
+- Dependabot update configuration and CI package-build and dependency-audit jobs.
 - Runnable sample clients for CRUD, bulk imports, indexes, CAS, snapshots,
   async use, and a FastAPI service; see `examples/README.md`.
 - `GitDb.collections()` listing the collection names stored under `root`.
